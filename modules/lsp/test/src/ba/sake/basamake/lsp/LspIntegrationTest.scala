@@ -37,7 +37,7 @@ class LspIntegrationTest extends FunSuite {
       client.open("Main.scala")
       client.awaitUntil(10, pollMs = 50) { client.shownMessageRequests.size }(_ == 1)
       assertEquals(client.shownMessageRequests.head.getActions.asScala.map(_.getTitle).toList,
-        List("Compile on change", "Don't compile on change"))
+        List("Don't compile on change", "Compile on change"))
       client.open("Utils.scala")
       client.replaceAndSave("Main.scala", FixedMain)
       client.awaitUntil(30, pollMs = 100) {
@@ -65,7 +65,7 @@ class LspIntegrationTest extends FunSuite {
     writeConfig(false)
     val main = "object Main:\n  def main(args: Array[String]): Unit =\n    println(ext.message)\n"
     os.write.over(root / "Main.scala", main)
-    val client = LspTestClient.start(root, importMode = "Don't compile on change")
+    val client = LspTestClient.start(root, importMode = "Dismiss")
     try {
       client.initialize()
       client.open("Main.scala")
@@ -73,6 +73,7 @@ class LspIntegrationTest extends FunSuite {
       client.awaitUntil(ColdStartTimeoutSec, pollMs = 100) {
         client.loggedMessages.count(_.getMessage.startsWith("Connected to"))
       }(_ == 1)
+      assertEquals(client.shownMessageRequests, Nil, "a saved import mode connects without asking")
       val dataFiles = client.awaitUntil(30, pollMs = 100) {
         os.walk(root / ".basamake" / "bsp").filter(_.last == "data.json")
       }(_.nonEmpty)

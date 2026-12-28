@@ -55,7 +55,8 @@ object BasamakeConfig {
   }
 
   /** Ensures every discovered BSP file has an explicit override while keeping
-    * all existing user values intact. Malformed existing config is preserved. */
+    * all existing user values intact. Malformed existing config is preserved.
+    * autoCompile stays unset: its presence means the user chose an import mode. */
   def ensureBspDefaults(workspaceRoot: os.Path, bspFiles: List[String]): BasamakeConfig = {
     val configPath = workspaceRoot / ".basamake" / "config.json"
     val current =
@@ -78,8 +79,7 @@ object BasamakeConfig {
             bspFile = bspFile,
             enabled = true,
             compileTimeoutSec = Some(BspOverride.defaultCompileTimeoutSec),
-            handshakeTimeoutSec = Some(BspOverride.defaultHandshakeTimeoutSec),
-            autoCompile = Some(true)
+            handshakeTimeoutSec = Some(BspOverride.defaultHandshakeTimeoutSec)
           ))
         val updated = if (missing.isEmpty) cfg else cfg.copy(bspOverrides = cfg.bspOverrides ++ missing)
         if (missing.nonEmpty || !os.exists(configPath)) {
@@ -141,10 +141,11 @@ final case class BspOverride(
     enabled: Boolean = true,
     compileTimeoutSec: Option[Long] = None,   // default 600s (10 min)
     handshakeTimeoutSec: Option[Long] = None, // default 300s
-    autoCompile: Option[Boolean] = None     // default true; keep BSP metadata when false
+    autoCompile: Option[Boolean] = None     // default false; unset = import mode not chosen yet
 ) derives JsonRW
 
 object BspOverride {
+  val defaultAutoCompile: Boolean = false
   val defaultCompileTimeoutSec: Long = 600
   // Cold BSP launch can include a first-time compiler/dependency resolution.
   // Two minutes is too short on constrained CI runners and slow workstations.

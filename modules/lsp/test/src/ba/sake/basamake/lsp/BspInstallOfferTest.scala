@@ -77,8 +77,8 @@ class BspInstallOfferTest extends FunSuite {
       assertEquals(client.shownMessageRequests.size, 1)
       val request = client.shownMessageRequests.head
       assertEquals(request.getMessage, "No BSP configuration found for this Deder project. Install BSP support and import the build?")
-      assertEquals(request.getActions.get(0).getTitle, "Import and compile on change")
-      assertEquals(request.getActions.get(1).getTitle, "Import without compiling on change")
+      assertEquals(request.getActions.get(0).getTitle, "Import without compiling on change")
+      assertEquals(request.getActions.get(1).getTitle, "Import and compile on change")
       assertEquals(request.getActions.get(2).getTitle, "Do not offer again")
 
       val dismissedBy = System.currentTimeMillis() + 5000

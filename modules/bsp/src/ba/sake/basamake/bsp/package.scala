@@ -19,7 +19,7 @@ final case class BspConnectionSpec(
     compileTimeoutSec: Long = BspOverride.defaultCompileTimeoutSec,
     handshakeTimeoutSec: Long = BspOverride.defaultHandshakeTimeoutSec,
     workspaceRoot: os.Path,
-    autoCompile: Boolean = true
+    autoCompile: Boolean = BspOverride.defaultAutoCompile
 ) {
   val workingDir: os.Path = path / os.up / os.up
 }

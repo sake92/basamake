@@ -13,7 +13,7 @@ Basamake uses the optional `.basamake/config.json` file in the workspace root.
     {
       "bspFile": ".bsp/sbt.json",
       "enabled": true,
-      "autoCompile": true
+      "autoCompile": false
     }
   ],
   "ignorePatterns": [],
@@ -30,21 +30,26 @@ Basamake uses the optional `.basamake/config.json` file in the workspace root.
 |---|---|---|
 | `bspFile` | required | Path to the BSP configuration, relative to the workspace root. |
 | `enabled` | `true` | Enables the connection. Disabling it stops its process, clears its diagnostics, and removes its routes. |
-| `autoCompile` | `true` | Enables Basamake-triggered compilation after file opens, saves, renames, and filesystem changes. |
+| `autoCompile` | `false` | Enables Basamake-triggered compilation after file opens, saves, renames, and filesystem changes. |
 | `compileTimeoutSec` | `600` | Compile timeout in seconds. |
 | `handshakeTimeoutSec` | `300` | Startup and handshake timeout in seconds. |
 
 At startup, Basamake adds an enabled override with default timeouts for every
 discovered BSP configuration. Existing overrides are preserved. BSP
-configurations discovered later are also added automatically.
+configurations discovered later are also added automatically. `autoCompile` is
+left unset until you choose an import mode.
 
 ### `autoCompile`
 
 `autoCompile` controls whether Basamake triggers BSP compiles after file opens,
-saves, renames, and filesystem changes. It defaults to `true`.
+saves, renames, and filesystem changes. It defaults to `false`.
 
-Set it to `false` for lightweight day-to-day navigation when an sbt/Basamake
-compile loop is getting in the way, such as when an agent changes files and
+When it is set, Basamake connects to the build with that mode without asking.
+When it is unset, Basamake asks when you first open one of the build's files. Remove
+it and reload the workspace to be asked again.
+
+Set it to `true` to get fresh compiler diagnostics as you edit. Keep it
+`false` for lightweight day-to-day navigation when an sbt/Basamake compile loop is getting in the way, such as when an agent changes files and
 repeatedly triggers sbt. The BSP connection and target metadata remain active,
 but Basamake does not start builds, so it does not interfere with the process
 that owns compilation. Pending builds are discarded; a build already in progress
