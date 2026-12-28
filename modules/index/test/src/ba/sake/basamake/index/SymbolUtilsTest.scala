@@ -239,4 +239,8 @@ class SymbolUtilsTest extends FunSuite {
     assertEquals(SymbolUtils.shortNameOf("scala/`scala`."), "`scala`")
     assertEquals(SymbolUtils.shortNameOf("com/example/Outer#`/`()."), "`/`")
   }
+
+  test("shortNameOf type param") {
+    assertEquals(SymbolUtils.shortNameOf("a/Foo#[T]"), "T")
+  }
 }

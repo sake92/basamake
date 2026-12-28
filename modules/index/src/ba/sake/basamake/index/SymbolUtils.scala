@@ -166,30 +166,39 @@ object SymbolUtils {
   def shortNameOf(symbol: String): String = {
     val lastSlash = lastTopLevelSlash(symbol)
     val afterOwner = if lastSlash < 0 then symbol else symbol.drop(lastSlash + 1)
-    // parameter symbol: `<method>.(name)`
-    val paramRe = """^.*\.\(([^()]*)\)$""".r
-    afterOwner match {
-      case paramRe(name) => return name
-      case _             => ()
+    // Walk the descriptors left to right; the last one names the symbol. Backticked
+    // names may contain any separator, so they are consumed as one unit.
+    var name = ""
+    var i = 0
+    def readName(): String = {
+      val start = i
+      if i < afterOwner.length && afterOwner.charAt(i) == '`' then {
+        val close = afterOwner.indexOf('`', i + 1)
+        i = if close < 0 then afterOwner.length else close + 1
+      } else while i < afterOwner.length && !"#.()[]".contains(afterOwner.charAt(i)) do i += 1
+      afterOwner.substring(start, i)
     }
-    // strip descriptor suffixes from the right: `().`, `(+1).`, `[T].`, `#`, trailing `.`
-    var cur = afterOwner
-    var changed = true
-    while (changed) {
-      changed = false
-      if (cur.endsWith(".")) { cur = cur.dropRight(1); changed = true }
-      else if (cur.endsWith("#")) { cur = cur.dropRight(1); changed = true }
-      else if (cur.endsWith(")")) {
-        val open = cur.lastIndexOf('(')
-        if (open > 0) { cur = cur.take(open); changed = true }
-      } else if (cur.endsWith("]")) {
-        val open = cur.lastIndexOf('[')
-        if (open > 0) { cur = cur.take(open); changed = true }
+    while i < afterOwner.length do {
+      afterOwner.charAt(i) match {
+        case '#' | '.' | ')' | ']' => i += 1
+        case '(' =>
+          // `(name)` directly after a method's `.` is a parameter; else a disambiguator
+          val isParam = i == 0 || afterOwner.charAt(i - 1) == '.'
+          i += 1
+          val inner = readName()
+          while i < afterOwner.length && afterOwner.charAt(i) != ')' do i += 1
+          if isParam then name = inner
+        case '[' =>
+          // `Owner#[T]` is a type parameter; `bar[T]()` is only decoration
+          val isParam = i > 0 && "#.".contains(afterOwner.charAt(i - 1))
+          i += 1
+          val inner = readName()
+          while i < afterOwner.length && afterOwner.charAt(i) != ']' do i += 1
+          if isParam then name = inner
+        case _ => name = readName()
       }
     }
-    // take the last name segment (after the type `#` or term `.` separator)
-    val lastSep = math.max(cur.lastIndexOf('#'), cur.lastIndexOf('.'))
-    if (lastSep >= 0) cur.drop(lastSep + 1) else cur
+    name
   }
 
 }

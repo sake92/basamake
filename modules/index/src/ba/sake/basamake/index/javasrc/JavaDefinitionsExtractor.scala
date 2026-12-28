@@ -27,40 +27,37 @@ class JavaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging {
   // one virtual thread; WorkspaceIndex: a fresh extractor per file). The JDK
   // src.zip alone is ~29k .java files — one new JavaParser per file was pure
   // setup churn. NOT thread-safe: never share an extractor across threads.
-  private val javaParser = new JavaParser()
+  private val javaParser = new JavaParser(JavaParserConfig.raw)
 
   /** Entry point from file-system scan: filename + InputStream (parsed as a
     * stream — no intermediate String of the file content). */
-  def extract(name: String, is: InputStream, path: os.Path): Unit =
+  def extract(name: String, is: InputStream, path: os.Path): Boolean =
     extractParsed(path)(parseStream(is))
 
   /** Test-friendly entry point: filename + source string. */
-  def extractFromContent(fileName: String, content: String, path: os.Path): Unit =
+  def extractFromContent(fileName: String, content: String, path: os.Path): Boolean =
     extractParsed(path)(parse(content))
 
-  private def extractParsed(path: os.Path)(parsed: => Option[CompilationUnit]): Unit =
+  /** @return false when the source has syntax errors (javaparser still recovers
+    * the declarations it understands) */
+  private def extractParsed(path: os.Path)(parsed: => ParseResult[CompilationUnit]): Boolean =
     try {
       currentPath = path
-      parsed match {
-        case Some(cu) => extractCompilationUnit(cu)
-        case None     => ()
-      }
+      val res = parsed
+      res.getResult.toScala.foreach(extractCompilationUnit)
+      res.isSuccessful
     } catch {
       case NonFatal(e) =>
         // One unhandled node shape must never abort workspace indexing — log
         // and continue.
         logger.warn(s"Failed to extract definitions from ${path}: ${e.getClass.getSimpleName}: ${e.getMessage}")
+        false
     }
 
-  private def parse(content: String): Option[CompilationUnit] = {
-    val res: ParseResult[CompilationUnit] = javaParser.parse(content)
-    if (res.getResult.isPresent) Some(res.getResult.get()) else None
-  }
+  private def parse(content: String): ParseResult[CompilationUnit] = javaParser.parse(content)
 
-  private def parseStream(is: InputStream): Option[CompilationUnit] = {
-    val res: ParseResult[CompilationUnit] = javaParser.parse(is, java.nio.charset.StandardCharsets.UTF_8)
-    if (res.getResult.isPresent) Some(res.getResult.get()) else None
-  }
+  private def parseStream(is: InputStream): ParseResult[CompilationUnit] =
+    javaParser.parse(is, java.nio.charset.StandardCharsets.UTF_8)
 
   // ── overload counter ─────────────────────────────────────────
 
@@ -77,6 +74,7 @@ class JavaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging {
 
   private def extractCompilationUnit(cu: CompilationUnit): Unit = {
     ovl.clear()
+    methodIndexes.clear()
     val pkgOwner = if (cu.getPackageDeclaration.isPresent) {
       val pd = cu.getPackageDeclaration.get()
       SymbolUtils.packageOwner(pd.getNameAsString.split('.').toList)
@@ -87,6 +85,15 @@ class JavaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging {
   }
 
   // ── type declaration dispatch ────────────────────────────────
+
+  /** Overload index per method. SemanticDB numbers a type's non-static overloads
+    * first (in source order), then the static ones. */
+  private val methodIndexes = new java.util.IdentityHashMap[MethodDeclaration, Integer]()
+
+  private def assignMethodIndexes(td: TypeDeclaration[?], typeSym: String): Unit = {
+    val (static, instance) = td.getMethods.asScala.toList.partition(_.isStatic)
+    (instance ++ static).foreach(md => methodIndexes.put(md, bumpOvl(typeSym, md.getNameAsString)))
+  }
 
   private def visitTypeDecl(td: TypeDeclaration[?], owner: String): Unit = td match {
     case c: ClassOrInterfaceDeclaration => visitClassOrInterface(c, owner)
@@ -123,6 +130,7 @@ class JavaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging {
     }
 
     // recurse members
+    assignMethodIndexes(c, typeSym)
     c.getMembers.asScala.foreach(visitMember(_, typeSym))
   }
 
@@ -145,6 +153,7 @@ class JavaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging {
     }
 
     // recurse members
+    assignMethodIndexes(e, typeSym)
     e.getMembers.asScala.foreach(visitMember(_, typeSym))
   }
 
@@ -153,7 +162,7 @@ class JavaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging {
   private def visitAnnotation(a: AnnotationDeclaration, owner: String): Unit = {
     val typeSym = SymbolUtils.typeSymbol(owner, a.getNameAsString)
     addSymbol(typeSym, a.getNameAsString, isType = true, a.getName.getRange.toScala)
-    // annotation members are MethodDeclaration
+    assignMethodIndexes(a, typeSym)
     a.getMembers.asScala.foreach(visitMember(_, typeSym))
   }
 
@@ -186,7 +195,15 @@ class JavaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging {
       }
     }
 
+    // additional user-declared constructors
+    r.getConstructors.asScala.foreach { cd =>
+      val sym = SymbolUtils.constructorSymbol(typeSym, bumpOvl(typeSym, "<init>"))
+      addSymbol(sym, "<init>", isType = false, cd.getName.getRange.toScala)
+      emitParams(sym, cd.getParameters)
+    }
+
     // recurse members (includes compact constructors, methods, etc.)
+    assignMethodIndexes(r, typeSym)
     r.getMembers.asScala.foreach(visitMember(_, typeSym))
   }
 
@@ -194,7 +211,7 @@ class JavaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging {
 
   private def visitMember(m: BodyDeclaration[?], owner: String): Unit = m match {
     case cd: ConstructorDeclaration =>
-      // Skip — user-declared ctors are already emitted by visitClassOrInterface/visitEnum
+      // Skip — user-declared ctors are already emitted per type
       ()
 
     case ccd: CompactConstructorDeclaration =>
@@ -208,12 +225,10 @@ class JavaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging {
       addSymbol(methodSym, amd.getNameAsString, isType = false, amd.getName.getRange.toScala)
 
     case md: MethodDeclaration =>
-      val methodSym = SymbolUtils.methodSymbol(owner, md.getNameAsString, bumpOvl(owner, md.getNameAsString))
+      val methodSym = SymbolUtils.methodSymbol(owner, md.getNameAsString, methodIndexes.get(md))
       addSymbol(methodSym, md.getNameAsString, isType = false, md.getName.getRange.toScala)
       emitParams(methodSym, md.getParameters)
-      // method-level type params: place at enclosing type symbol owner
-      val typeOwner = owner // the enclosing class/interface symbol
-      emitTypeParams(typeOwner, md.getTypeParameters)
+      emitTypeParams(methodSym, md.getTypeParameters)
 
     case fd: FieldDeclaration =>
       fd.getVariables.asScala.foreach { v =>

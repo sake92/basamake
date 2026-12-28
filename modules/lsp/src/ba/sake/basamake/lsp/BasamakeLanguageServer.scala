@@ -26,6 +26,8 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   /** Offloads the three navigation request handlers (definition/references/hover)
     * onto virtual threads, keeping them off the lsp4j message thread. */
   private val navigationExecutor = Executors.newVirtualThreadPerTaskExecutor()
+  /** Applies watcher events one batch at a time. */
+  private val fileEventExecutor = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory())
 
   /** True once the background workspace indexing (launched by initialize) has
     * finished — used by tests to await index readiness. */
@@ -59,7 +61,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   )
   /** LSP full-sync buffer text. The workspace index intentionally works from
     * disk; the presentation compiler must instead see unsaved editor contents. */
-  private val openDocumentTexts = new ConcurrentHashMap[String, String]()
+  private val openDocumentTexts = new ConcurrentHashMap[os.Path, String]()
   // An unanswered request is retried on the next open; this set only avoids
   // concurrent duplicate dialogs for a project root.
   private val bspInstallOfferPending = ConcurrentHashMap.newKeySet[os.Path]()
@@ -153,6 +155,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   /** Idempotent cleanup — called by shutdown/exit and the JVM shutdown hook. */
   def cleanup(): Unit = {
     navigationExecutor.shutdown()
+    fileEventExecutor.shutdown()
     presentationHover.shutdown()
     scaladocMarkdown.close()
     bspManager.shutdown()
@@ -180,12 +183,31 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     if (created.nonEmpty || deleted.nonEmpty || changed.nonEmpty) {
       bspManager.onWatchedFilesChanged(created, deleted, changed)
     }
-    // keep the workspace source list live for created/deleted source files
+    // keep the index live: without compile-on-change nothing else re-reads these
     val createdPaths = created.flatMap(uriToSourcePath)
     val deletedPaths = deleted.flatMap(uriToSourcePath)
-    if (createdPaths.nonEmpty) workspaceIndex.onFilesCreated(createdPaths.toSet)
-    if (deletedPaths.nonEmpty) workspaceIndex.onFilesDeleted(deletedPaths.toSet)
+    val changedPaths = changed.flatMap(uriToSourcePath)
+    // off the message thread (a branch switch can touch thousands of files), but in order
+    if (createdPaths.nonEmpty || deletedPaths.nonEmpty || changedPaths.nonEmpty) runFileEvent {
+      if (deletedPaths.nonEmpty) workspaceIndex.onFilesDeleted(deletedPaths.toSet.filterNot(os.exists))
+      if (createdPaths.nonEmpty) workspaceIndex.onFilesCreated(createdPaths.toSet)
+      if (changedPaths.nonEmpty) workspaceIndex.onFilesChanged(changedPaths.toSet)
+    }
   }
+
+  private def runFileEvent(body: => Unit): Unit =
+    try fileEventExecutor.execute(() =>
+      try body
+      catch { case e: Exception => logger.warn(s"Failed to process file events: ${e.getMessage}", e) })
+    catch { case _: java.util.concurrent.RejectedExecutionException => () } // shutting down
+
+  /** File behind a document URI; None for `untitled:`, `git:` and other
+    * non-file documents, which have no place in the index or the build. */
+  private def filePath(uri: String): Option[os.Path] =
+    try {
+      val parsed = URI.create(uri)
+      Option.when(parsed.getScheme == "file")(os.Path(parsed))
+    } catch { case _: Exception => None }
 
   /** Convert a watched-file URI to a source path (.scala/.java/.sbt only). */
   private def uriToSourcePath(uri: String): Option[os.Path] =
@@ -198,8 +220,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     * warning instead of failing startup. */
   private def resolveCacheRoot(workspaceRoot: os.Path, raw: String): Option[os.Path] =
     try {
-      val p = os.Path(raw)
-      Some(if (new java.io.File(raw).isAbsolute) p else workspaceRoot / os.RelPath(raw))
+      Some(os.Path(raw, workspaceRoot))
     } catch {
       case scala.util.control.NonFatal(e) =>
         logger.warn(s"Ignoring invalid depsCacheRoot '$raw': ${e.getMessage}")
@@ -217,18 +238,17 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       val oldPath = try Some(os.Path(URI.create(rename.getOldUri))) catch { case _: Exception => None }
       oldPath.foreach(p => workspaceIndex.onFilesDeleted(Set(p)))
       val newPath = os.Path(URI.create(rename.getNewUri))
-      if (newPath.ext == "scala" || newPath.ext == "java" || newPath.ext == "sbt") workspaceIndex.onFilesCreated(Set(newPath))
-      workspaceIndex.onDidOpen(newPath)
+      // an open editor tab follows up with its own didClose/didOpen
+      if (isBuildSource(newPath)) workspaceIndex.onFilesCreated(Set(newPath))
       Thread.ofVirtual().start(() => bspManager.poke(rename.getNewUri, compile = true))
     }
   }
 
   // ----- TextDocumentService
-  override def didOpen(params: DidOpenTextDocumentParams): Unit = {
+  override def didOpen(params: DidOpenTextDocumentParams): Unit = filePath(params.getTextDocument.getUri).foreach { path =>
     val uri = params.getTextDocument.getUri
-    openDocumentTexts.put(uri, params.getTextDocument.getText)
+    openDocumentTexts.put(path, params.getTextDocument.getText)
     logger.info(s"didOpen: $uri — scheduling compile")
-    val path = os.Path(URI.create(uri))
     // index on a background thread — source parsing (dep/JDK files without
     // semanticdb) used to run on the lsp4j message thread and stall ALL LSP
     // traffic for seconds; the per-path lock in WorkspaceIndex makes requests
@@ -299,33 +319,31 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   private def isBuildSource(path: os.Path): Boolean =
     path.ext == "scala" || path.ext == "java" || path.ext == "sbt"
 
-  override def didChange(params: DidChangeTextDocumentParams): Unit = {
+  override def didChange(params: DidChangeTextDocumentParams): Unit = filePath(params.getTextDocument.getUri).foreach { path =>
     val uri = params.getTextDocument.getUri
     Option(params.getContentChanges).toList.flatMap(_.asScala).lastOption.foreach { change =>
-      openDocumentTexts.put(uri, change.getText)
+      openDocumentTexts.put(path, change.getText)
     }
     logger.debug(s"didChange: $uri")
-    val path = os.Path(URI.create(uri))
     Thread.ofVirtual().start(() => {
       workspaceIndex.onDidChange(path)
     })
   }
 
-  override def didSave(params: DidSaveTextDocumentParams): Unit = {
+  override def didSave(params: DidSaveTextDocumentParams): Unit = filePath(params.getTextDocument.getUri).foreach { path =>
     val uri = params.getTextDocument.getUri
     logger.info(s"didSave: $uri — scheduling compile")
-    val path = os.Path(URI.create(uri))
     Thread.ofVirtual().start(() => {
-      bspManager.poke(uri, compile = true)
+      // index first: the poke may block on a build server that is still starting
       workspaceIndex.onDidSave(path)
+      bspManager.poke(uri, compile = true)
     })
   }
 
-  override def didClose(params: DidCloseTextDocumentParams): Unit = {
+  override def didClose(params: DidCloseTextDocumentParams): Unit = filePath(params.getTextDocument.getUri).foreach { path =>
     val uri = params.getTextDocument.getUri
-    openDocumentTexts.remove(uri)
+    openDocumentTexts.remove(path)
     logger.debug(s"didClose: $uri")
-    val path = os.Path(URI.create(uri))
     Thread.ofVirtual().start(() => {
       workspaceIndex.onDidClose(path)
       bspManager.clearDiagnostics(uri)
@@ -344,11 +362,12 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       Thread.ofVirtual().start(() => {
         bspManager.poke(uri, compile = false)
       })
-      val path = os.Path(URI.create(uri))
       val line = params.getPosition.getLine
       val char = params.getPosition.getCharacter
       val depCandidates = bspManager.dependencySourcesFor(uri)
-      val locs = workspaceIndex.gotoDefinitions(path, line, char, depCandidates).map(toLspLocation).asJava
+      val locs = onDisk(uri, params.getPosition) { (path, l, c) =>
+        workspaceIndex.gotoDefinitions(path, l, c, depCandidates)
+      }
       logger.debug(s"definition at $line:$char → ${locs.size()} location(s): ${locs.asScala.map(_.getUri).mkString(", ")}")
       org.eclipse.lsp4j.jsonrpc.messages.Either.forLeft(locs)
     }, navigationExecutor)
@@ -366,8 +385,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       Thread.ofVirtual().start(() => {
         bspManager.poke(uri, compile = false)
       })
-      val path = os.Path(URI.create(uri))
-      val locs = workspaceIndex.implementations(path, line, char).map(toLspLocation).asJava
+      val locs = onDisk(uri, params.getPosition)(workspaceIndex.implementations)
       logger.debug(s"implementation at $line:$char → ${locs.size()} location(s): ${locs.asScala.map(_.getUri).mkString(", ")}")
       org.eclipse.lsp4j.jsonrpc.messages.Either.forLeft(locs)
     }, navigationExecutor)
@@ -379,12 +397,13 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       Thread.ofVirtual().start(() => {
         bspManager.poke(uri, compile = false)
       })
-      val path = os.Path(URI.create(uri))
       val line = params.getPosition.getLine
       val char = params.getPosition.getCharacter
       val includeDecl = params.getContext.isIncludeDeclaration
       val depCandidates = bspManager.dependencySourcesFor(uri)
-      val locs = workspaceIndex.references(path, line, char, includeDecl, depCandidates).map(toLspLocation).asJava
+      val locs = onDisk(uri, params.getPosition) { (path, l, c) =>
+        workspaceIndex.references(path, l, c, includeDecl, depCandidates)
+      }
       logger.debug(s"references at $line:$char (includeDecl=$includeDecl) → ${locs.size()} location(s): ${locs.asScala.map(_.getUri).mkString(", ")}")
       locs
     }, navigationExecutor)
@@ -398,18 +417,19 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       // target-matched presentation compiler instead of racing it and falling
       // through to the source-only hover path.
       bspManager.poke(uri, compile = false)
-      val path = os.Path(URI.create(uri))
       val line = params.getPosition.getLine
       val char = params.getPosition.getCharacter
       val depCandidates = bspManager.dependencySourcesFor(uri)
       val compilerHover = for {
         target <- bspManager.scalaPresentationTargetFor(uri)
-        text <- Option(openDocumentTexts.get(uri)).orElse(readText(path))
+        path <- filePath(uri)
+        text <- Option(openDocumentTexts.get(path)).orElse(readText(path))
         hover <- presentationHover.hover(target, URI.create(uri), text, line, char)
       } yield hover
       compilerHover match {
         case Some(hover) => hover
-        case None => hoverProvider.hover(path, line, char, depCandidates) match {
+        case None => diskPosition(uri, params.getPosition)
+          .flatMap((path, l, c) => hoverProvider.hover(path, l, c, depCandidates)) match {
           case Some(info) =>
             logger.debug(s"hover at $line:$char → ${info.signature}")
             val md = new MarkupContent()
@@ -434,12 +454,12 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       // Completion has no useful fallback: wait for the target handshake rather
       // than returning an empty list while the compiler inputs are still loading.
       bspManager.poke(uri, compile = false)
-      val path = os.Path(URI.create(uri))
       val line = params.getPosition.getLine
       val char = params.getPosition.getCharacter
       val completions = for {
         target <- bspManager.scalaPresentationTargetFor(uri)
-        text <- Option(openDocumentTexts.get(uri)).orElse(readText(path))
+        path <- filePath(uri)
+        text <- Option(openDocumentTexts.get(path)).orElse(readText(path))
         result <- presentationHover.complete(target, URI.create(uri), text, line, char)
       } yield result
       val result = completions.getOrElse(new CompletionList(false, java.util.Collections.emptyList()))
@@ -450,12 +470,44 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     try Some(os.read(path))
     catch { case _: Exception => None }
 
-  private def toLspLocation(loc: SymbolDefinition): Location = {
+  /** Run an index query for an editor position. The index knows files as saved,
+    * so positions are translated while a buffer has unsaved edits — on the way in
+    * and, for results in unsaved buffers, on the way out. */
+  private def onDisk(uri: String, pos: Position)(query: (os.Path, Int, Int) => Vector[SymbolDefinition]): java.util.List[Location] =
+    diskPosition(uri, pos) match {
+      case None => java.util.List.of()
+      case Some((path, line, char)) =>
+        val results = query(path, line, char)
+        val unsaved = results.map(_.path).distinct.flatMap(p => unsavedPositions(p).map(p -> _)).toMap
+        results.map(d => toLspLocation(d, unsaved.get(d.path))).asJava
+    }
+
+  private def diskPosition(uri: String, pos: Position): Option[(os.Path, Int, Int)] =
+    filePath(uri).flatMap { path =>
+      unsavedPositions(path) match {
+        case None => Some((path, pos.getLine, pos.getCharacter))
+        case Some(positions) => positions.toDisk(pos.getLine, pos.getCharacter).map((l, c) => (path, l, c))
+      }
+    }
+
+  /** None when the file is not open or has no unsaved edits. */
+  private def unsavedPositions(path: os.Path): Option[BufferPositions] =
+    for {
+      buffer <- Option(openDocumentTexts.get(path))
+      disk <- readText(path)
+      if disk != buffer
+    } yield new BufferPositions(disk, buffer)
+
+  private def toLspLocation(loc: SymbolDefinition, unsaved: Option[BufferPositions]): Location = {
     val uri = loc.path.toNIO.toUri.toString
-    val range = new Range(
-        new Position(loc.range.startLine, loc.range.startCharacter),
-        new Position(loc.range.endLine, loc.range.endCharacter)
-    )
-    new Location(uri, range)
+    def position(line: Int, char: Int): Position = {
+      val (l, c) = unsaved.flatMap(_.toBuffer(line, char)).getOrElse((line, char))
+      new Position(l, c)
+    }
+    val start = position(loc.range.startLine, loc.range.startCharacter)
+    val end = position(loc.range.endLine, loc.range.endCharacter)
+    // an edit inside the name can translate its ends independently
+    val ordered = start.getLine < end.getLine || (start.getLine == end.getLine && start.getCharacter <= end.getCharacter)
+    new Location(uri, new Range(start, if (ordered) end else start))
   }
 }

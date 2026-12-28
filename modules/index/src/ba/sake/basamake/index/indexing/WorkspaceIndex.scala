@@ -100,6 +100,7 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
         override def removeByPath(p: os.Path) = symbolTable.removeByPath(p)
         override def all = symbolTable.all
         override def symbolsIn(pkgOwner: String, name: String) = symbolTable.symbolsIn(pkgOwner, name)
+        override def hasPackage(pkgOwner: String) = symbolTable.hasPackage(pkgOwner)
       }
     case None => symbolTable
   }
@@ -114,7 +115,8 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
   private def isIgnoredWorkspacePath(p: os.Path): Boolean = {
     if !p.startsWith(workspacePath) then return false
     var cur = p
-    while cur.startsWith(workspacePath) do {
+    // the root's own name doesn't count: a workspace may be called `out`
+    while cur != workspacePath do {
       if GitIgnoreEngine.alwaysSkipDirNames.contains(cur.last) then return true
       cur = cur / os.up
     }
@@ -122,7 +124,20 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
   }
 
   private def withPathLock[T](path: os.Path)(body: => T): T = sourceState.withPathLock(path)(body)
-  private def awaitBufferReady(path: os.Path): Unit = sourceState.awaitBufferReady(path)
+  /** Wait for a just-opened file's first parse, then make sure its occurrences
+    * reflect the current workspace definitions. */
+  private def awaitBufferReady(path: os.Path): Unit =
+    if (!isIgnoredWorkspacePath(path)) { // never indexed — nothing to wait for
+      sourceState.awaitBufferReady(path)
+      refreshIfOutdated(path)
+    }
+
+  private def refreshIfOutdated(path: os.Path): Unit = {
+    val seen = sourceState.bufferVersions.get(path)
+    if (seen != null && seen.longValue() != sourceState.definitionsVersion.get()) refreshOpenBuffer(path)
+  }
+
+  private def definitionsChanged(): Unit = sourceState.definitionsVersion.incrementAndGet()
   private def awaitAllBuffersReady(): Unit = sourceState.awaitAllBuffersReady()
 
   // ── initialize ──────────────────────────────────────────────
@@ -152,6 +167,7 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     if (!runFallbackPass(passBFiles, pairedA, report)) return
 
     report(pairedA + passBFiles.size.toLong, s"Indexed $total files")
+    definitionsChanged()
     // Async initialize: files may be opened while indexing runs — restore their
     // buffer state (occurrences/locals), preferring semanticdb now that pairing
     // is done.
@@ -374,28 +390,50 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
   def onDidSave(path: os.Path): Unit = withPathLock(path) {
     if !isIgnoredWorkspacePath(path) then {
       sourceState.openFiles.add(path)
-      sourceState.sources.putIfAbsent(path, SourceData.empty)
-      // re-extract SymbolTable for this path
-      symbolTable.removeByPath(path)
-      val data = sourceState.sources.get(path)
-      if (data != null && data.semanticdbPath.isDefined) {
-        try {
-          val defs = SemanticdbIndexing.parseDefinitions(data.semanticdbPath.get, path)
-          defs.foreach(symbolTable.add)
-          replaceInheritance(path, data.semanticdbPath.get)
-        } catch { case _: Exception => () }
-      } else if (path.ext == "scala" || path.ext == "sbt" || path.ext == "java") {
-        inheritanceIndex.remove(path)
-        withSourceStream(path)(is => extractDefinitions(path, is))
-      }
+      reindexSource(path)
       refreshOpenBuffer(path)
     }
   }
 
-  def onDidClose(path: os.Path): Unit = {
+  /** Re-read the definitions of one source after it changed on disk. */
+  private def reindexSource(path: os.Path): Unit = withPathLock(path) {
+    sourceState.sources.putIfAbsent(path, SourceData.empty)
+    val stamp = diskStampOf(path)
+    sourceState.sources.get(path).semanticdbPath match {
+      case Some(semPath) =>
+        try {
+          val defs = SemanticdbIndexing.parseDefinitions(semPath, path)
+          symbolTable.removeByPath(path)
+          defs.foreach(symbolTable.add)
+          replaceInheritance(path, semPath)
+        } catch { case e: Exception => logger.warn(s"Failed to reindex $path from $semPath: ${e.getMessage}") }
+      case None =>
+        if (WorkspaceIndex.SourceExtensions(path.ext)) {
+          inheritanceIndex.remove(path)
+          replaceDefinitions(path)
+        }
+    }
+    sourceState.definitionStamps.put(path, stamp)
+    definitionsChanged()
+  }
+
+  /** Swap in the source's parsed definitions. On a syntax error (mid-edit save)
+    * the previous definitions stay, updated with whatever could be parsed. */
+  private def replaceDefinitions(path: os.Path): Unit = {
+    val fresh = new InMemorySymbolTable
+    withSourceStream(path)(is => extractDefinitions(path, is, fresh)).foreach { parsed =>
+      if (parsed) symbolTable.removeByPath(path)
+      fresh.all.foreach(symbolTable.add)
+    }
+  }
+
+  def onDidClose(path: os.Path): Unit = withPathLock(path) {
     // A closed tab keeps its workspace-level state (semanticdbPath); only the
     // open-file occurrences/locals are emptied.
     sourceState.openFiles.remove(path)
+    // a reopen must wait for its own parse instead of reading the emptied state
+    sourceState.diskStamps.remove(path)
+    sourceState.bufferVersions.remove(path)
     sourceState.sources.computeIfPresent(path, (_, sd) => sd.copy(occurrences = Vector.empty, locals = Vector.empty))
   }
 
@@ -408,18 +446,32 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
       symbolTable.removeByPath(path)
       inheritanceIndex.remove(path)
     }
+    definitionsChanged()
     debugDumps.refresh()
   }
 
   /** New source files on disk (watcher create events, rename new paths).
-    * Semanticdb pairing arrives with the next compile (invalidate).
+    * Indexed from source; semanticdb pairing arrives with the next compile
+    * (invalidate), which may never happen when compiling is up to the user.
     * Gitignored paths are dropped — they must never enter the source list. */
   def onFilesCreated(paths: Set[os.Path]): Unit = {
     val accepted = paths.filterNot(isIgnoredWorkspacePath)
     if (accepted.isEmpty) return
     accepted.foreach(p => sourceState.sources.putIfAbsent(p, SourceData.empty))
+    onFilesChanged(accepted)
     debugDumps.refresh()
   }
+
+  /** Sources changed on disk outside the editor (git checkout, formatter, sed).
+    * Files already indexed at their current content are skipped, so the watcher
+    * event that follows an editor save is free. */
+  def onFilesChanged(paths: Set[os.Path]): Unit =
+    paths.foreach { path =>
+      if (os.isFile(path) && !isIgnoredWorkspacePath(path) && sourceState.definitionStamps.get(path) != diskStampOf(path)) {
+        reindexSource(path)
+        refreshOpenBuffer(path) // no-op for closed files
+      }
+    }
 
   // ── invalidate (BSP compile callback) ────────────────────────
 
@@ -461,6 +513,7 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
         logger.info(s"Invalidated $paired/${semFiles.size} semanticdb files from $semDir")
       }
     } finally {
+      definitionsChanged()
       invalidating = false
       invalidationLock.unlock()
     }
@@ -540,7 +593,7 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
       val enclosingGlobals = globalDefs.filter(sd => isInsideRange(line, char, sd.range))
       result ++= enclosingGlobals.map(_.symbol)
 
-      result.result().distinct
+      result.result().filter(_.nonEmpty).distinct // "" = unresolved ref
     }
   }
 
@@ -586,7 +639,7 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
           val zeroRange = sd.range.startLine == 0 && sd.range.startCharacter == 0 &&
             sd.range.endLine == 0 && sd.range.endCharacter == 0
           zeroRange || (sd.path == path && isInsideRange(line, char, sd.range))
-        })
+        }.distinctBy(sd => (sd.path, sd.range))) // class + companion + apply share a position
       }
     }
   }
@@ -596,6 +649,8 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
   def references(path: os.Path, line: Int, char: Int, includeDeclaration: Boolean, depCandidates: List[os.Path] = Nil): Vector[SymbolDefinition] = {
     awaitBufferReady(path)
     awaitAllBuffersReady()
+    // before taking this file's lock: refreshing locks the other files
+    sourceState.openFiles.asScala.toList.foreach(refreshIfOutdated)
     withPathLock(path) {
       val targetSymbols = findSymbolsAt(path, line, char).toSet
       if (targetSymbols.isEmpty) Vector.empty
@@ -603,10 +658,13 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
         val results = Vector.newBuilder[SymbolDefinition]
 
         // Scan ref occurrences across all open files
+        // `local<N>` symbols are only meaningful within their own file
+        val globalSymbols = targetSymbols.filterNot(SymbolUtils.isLocalSymbol)
         for (openPath <- sourceState.openFiles.asScala) {
+          val wanted = if (openPath == path) targetSymbols else globalSymbols
           val data = sourceState.sources.get(openPath)
           val occs = if (data == null) Vector.empty else data.occurrences
-          for (occ <- occs if targetSymbols.contains(occ.symbol)) {
+          for (occ <- occs if wanted.contains(occ.symbol)) {
             results += SymbolDefinition(
               symbol = occ.symbol,
               shortName = occ.symbol,
@@ -619,15 +677,7 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
 
         // If includeDeclaration, append the def site from SymbolTable or locals
         if (includeDeclaration) {
-          val openLocals = sourceState.openFiles.asScala.iterator.flatMap { p =>
-            val d = sourceState.sources.get(p)
-            if (d == null) Iterator.empty else d.locals.iterator
-          }.toVector
-          for (sym <- targetSymbols) {
-            // Try locals first, then SymbolTable (dep lookups scoped to candidates)
-            val defOpt = openLocals.find(ld => ld.symbol == sym).orElse(getSymbol(sym, depCandidates))
-            defOpt.foreach(d => results += d)
-          }
+          targetSymbols.foreach(sym => results ++= getSymbolIn(path, sym, depCandidates))
         }
 
         results.result().distinct
@@ -660,14 +710,22 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     symbolTable.get(target).orElse(depsTable.flatMap(_.get(target, depCandidates)))
   }
 
+  /** [[getSymbol]] as seen from an open file: also resolves its `local<N>` symbols. */
+  def getSymbolIn(path: os.Path, symbol: String, depCandidates: List[os.Path]): Option[SymbolDefinition] =
+    if (SymbolUtils.isLocalSymbol(symbol))
+      Option(sourceState.sources.get(path)).flatMap(_.locals.find(_.symbol == symbol))
+    else getSymbol(symbol, depCandidates)
+
   private def refreshOpenBuffer(path: os.Path): Unit = withPathLock(path) {
     if (sourceState.openFiles.contains(path)) {
+      val version = sourceState.definitionsVersion.get()
       withSourceStream(path) { is =>
-        val (occs, locals) = occurrencesFor(path, is)
-        sourceState.sources.compute(path, (_, old) => {
+        // a syntax error keeps the last good state until the file parses again
+        occurrencesFor(path, is).foreach { (occs, locals) => sourceState.sources.compute(path, (_, old) => {
           val base = if (old == null) SourceData.empty else old
           base.copy(occurrences = occs, locals = locals)
-        })
+        }) }
+        sourceState.bufferVersions.put(path, version)
         sourceState.diskStamps.put(path, diskStampOf(path))
         testHooks.bufferRefreshCount.incrementAndGet()
       }
@@ -676,53 +734,71 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
 
   /** Compute open-file occurrences + locals for `path`: semanticdb when
     * available (gap-merged with source-parse at uncovered positions), full
-    * source-parse on partial semanticdb or no pairing. */
-  private def occurrencesFor(path: os.Path, is: java.io.InputStream): (Vector[ReferenceOccurrence], Vector[SymbolDefinition]) = {
+    * source-parse on partial semanticdb or no pairing. None when neither source
+    * has anything to offer (the file does not parse). */
+  private def occurrencesFor(path: os.Path, is: java.io.InputStream): Option[(Vector[ReferenceOccurrence], Vector[SymbolDefinition])] = {
+    def fromSource(rf: ResolvedFile) = Option.when(rf.parsed || rf.occurrences.nonEmpty)((rf.occurrences, rf.locals))
     val current = sourceState.sources.get(path)
     val semPathOpt = if (current == null) None else current.semanticdbPath
-    semPathOpt match {
-      case Some(semPath) =>
-        val res = SemanticdbIndexing.parseOccurrences(semPath, path)
+    // A running compile deletes and rewrites these files: a missing or half-written
+    // one means source-parse for now, the compile's invalidate brings the new one.
+    val compiled = semPathOpt.flatMap { semPath =>
+      try Some(semPath -> SemanticdbIndexing.parseOccurrences(semPath, path))
+      catch {
+        case e: Exception =>
+          logger.debug(s"Could not read $semPath, resolving $path from source: ${e.getMessage}")
+          None
+      }
+    }
+    compiled match {
+      case Some((semPath, res)) =>
         if (res.complete) {
           // Gap-merge: semanticdb refs are authoritative where present; the
           // compiler drops occurrences it can't resolve. Fill positions with NO
           // semanticdb ref from source-parse so goto-def has a fallback everywhere.
           val sp = sourceParseCached(path, is)
-          val extra = sp.occurrences.filterNot { o =>
-            res.occurrences.exists(r => sameStart(r.range, o.range))
-          }
-          (res.occurrences ++ extra, res.locals)
+          val covered = res.occurrences.iterator.map(o => startOf(o.range)).toSet
+          val coveredLocals = res.locals.iterator.map(d => startOf(d.range)).toSet
+          val extra = sp.occurrences.filterNot(o => covered(startOf(o.range)))
+          val extraLocals = sp.locals.filterNot(d => coveredLocals(startOf(d.range)))
+          // both sides number their locals from 0 — keep them apart
+          Some((
+            res.occurrences ++ extra.map(o => o.copy(symbol = sourceLocal(o.symbol))),
+            res.locals ++ extraLocals.map(d => d.copy(symbol = sourceLocal(d.symbol)))
+          ))
         } else {
           // Partial -Ybest-effort ref symbols (e.g. `utils.` not `_empty_/utils.`) —
           // fall back to source parsing for occurrences. Defs in SymbolTable are
           // full symbols and stay authoritative.
           logger.debug(s"Semanticdb for $path has short ref symbols — falling back to source parse")
-          val rf = sourceResolve(path, is)
-          (rf.occurrences, rf.locals)
+          fromSource(sourceResolve(path, is))
         }
       case None =>
         logger.debug(s"Resolving references from source for $path")
-        val rf = sourceParseCached(path, is)
-        (rf.occurrences, rf.locals)
+        fromSource(sourceParseCached(path, is))
     }
   }
 
   private def diskStampOf(p: os.Path): (Long, Long) =
     try (os.mtime(p), os.size(p)) catch { case _: Exception => (-1L, -1L) }
 
-  /** True when two ranges start at the same position (position-level merge key:
-    * a semanticdb ref covers the position — the source-parse ref is redundant). */
-  private def sameStart(a: Range, b: Range): Boolean =
-    a.startLine == b.startLine && a.startCharacter == b.startCharacter
+  /** Position-level merge key: a semanticdb ref covers the position — the
+    * source-parse ref is redundant. */
+  private def startOf(r: Range): (Int, Int) = (r.startLine, r.startCharacter)
+
+  /** `local3` of the source parser, moved out of the compiler's number range. */
+  private def sourceLocal(symbol: String): String =
+    if (SymbolUtils.isLocalSymbol(symbol)) s"local${symbol.stripPrefix("local").toInt + 1_000_000}" else symbol
 
   /** Stamp-cached source parse (shared by the no-semanticdb path and gap-merge). */
   private def sourceParseCached(path: os.Path, is: java.io.InputStream): ResolvedFile = {
     val stamp = diskStampOf(path)
+    val version = sourceState.definitionsVersion.get()
     sourceState.cachedParse(path, stamp).getOrElse {
       val rf = sourceResolve(path, is)
       // bounded recent-files cache: tab close/reopen of a source-parsed
       // file (deps, JDK, unpaired workspace files) skips the re-parse
-      sourceState.cacheParse(path, stamp, rf)
+      if (rf.parsed) sourceState.cacheParse(path, stamp, version, rf)
       rf
     }
   }
@@ -748,12 +824,12 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
 
   /** Pass 1 extraction for `path` from `is` — shared by the startup fallback
     * pass (Pass B) and onDidSave re-extraction. */
-  private def extractDefinitions(path: os.Path, is: java.io.InputStream): Unit = {
+  private def extractDefinitions(path: os.Path, is: java.io.InputStream, into: SymbolTable = symbolTable): Boolean = {
     if (path.ext == "java") {
-      val extractor = JavaDefinitionsExtractor(symbolTable)
+      val extractor = JavaDefinitionsExtractor(into)
       extractor.extract(path.last, is, path)
     } else {
-      val extractor = ScalaDefinitionsExtractor(symbolTable)
+      val extractor = ScalaDefinitionsExtractor(into)
       extractor.extract(path.last, is, path)
     }
   }
@@ -775,6 +851,8 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
 }
 
 object WorkspaceIndex {
+  private val SourceExtensions = Set("scala", "sbt", "java")
+
   /** Conservative cap for CPU-bound fallback extraction — leaves CPU capacity
     * for LSP, BSP, and JDK work: half the cores, at least 2, at most 8.
     * Fallback parsing must NEVER run one-virtual-thread-per-file: virtual

@@ -2,7 +2,9 @@ package ba.sake.basamake.index.indexing
 
 import scala.meta.internal.semanticdb.{ClassSignature, TextDocument, TextDocuments, TypeRef, Range => SdbRange}
 import com.typesafe.scalalogging.StrictLogging
-import ba.sake.basamake.index.{SymbolDefinition, SymbolUtils, ReferenceOccurrence , ResolvedFile}
+import ba.sake.basamake.index.{InMemorySymbolTable, SymbolDefinition, SymbolUtils, ReferenceOccurrence, ResolvedFile}
+import ba.sake.basamake.index.scalasrc.ScalaDefinitionsExtractor
+import ba.sake.basamake.index.javasrc.JavaDefinitionsExtractor
 
 // TODO check how works under Scala 3 -Ybest-effort (partial symbols)
 object SemanticdbIndexing extends StrictLogging {
@@ -184,11 +186,14 @@ object SemanticdbIndexing extends StrictLogging {
   /** Parse a `.semanticdb` file into definitions only (DEFINITION role).
     * Returns Vector[SymbolDefinition] with path = sourcePath, range = occurrence.range,
     * isType guessed from the descriptor suffix (# => true).
+    *
+    * When the source was edited since the compile, its parsed definitions take
+    * over (current positions, new members); compiler-only symbols are kept while
+    * their name is still at the recorded position.
     */
   def parseDefinitions(semPath: os.Path, sourcePath: os.Path): Vector[SymbolDefinition] = {
-    val bytes = os.read.bytes(semPath)
-    val docs = TextDocuments.parseFrom(bytes)
-    docs.documents.toVector.flatMap { doc =>
+    val docs = TextDocuments.parseFrom(os.read.bytes(semPath)).documents.toVector
+    val compiled = docs.flatMap { doc =>
       doc.occurrences
         .filter(_.role == scala.meta.internal.semanticdb.SymbolOccurrence.Role.DEFINITION)
         .filter(_.symbol.nonEmpty)
@@ -200,7 +205,60 @@ object SemanticdbIndexing extends StrictLogging {
           SymbolDefinition(occ.symbol, shortName, isType, range, sourcePath)
         }
     }
+    editedSource(docs, sourcePath) match {
+      case None => compiled
+      case Some(source) =>
+        val fresh = new InMemorySymbolTable
+        val fileName = sourcePath.last
+        val parsed =
+          if (sourcePath.ext == "java") JavaDefinitionsExtractor(fresh).extractFromContent(fileName, source.text, sourcePath)
+          else ScalaDefinitionsExtractor(fresh).extractFromContent(fileName, source.text, sourcePath)
+        if (!parsed) compiled // mid-edit syntax error: old positions beat none
+        else {
+          val kept = compiled.filter(d => fresh.get(d.symbol).isEmpty && source.names(d.range, d.symbol))
+          fresh.all.toVector ++ kept
+        }
+    }
   }
+
+  /** Current text of a source that no longer matches its SemanticDB. */
+  private final class EditedSource(val text: String) {
+    private val lines = text.split("\n", -1)
+
+    /** True when `range` still spells the name of `symbol` (or of the class, for
+      * constructor/apply/unapply calls). */
+    def names(range: SdbRange, symbol: String): Boolean = {
+      if (range.startLine != range.endLine || range.startLine >= lines.length) return false
+      val line = lines(range.startLine)
+      val (from, to) = (range.startCharacter, range.endCharacter)
+      if (from >= to || to > line.length) return false
+      def isPart(i: Int) = i >= 0 && i < line.length && Character.isJavaIdentifierPart(line.charAt(i))
+      val cutsIdentifier = (isPart(from - 1) && isPart(from)) || (isPart(to - 1) && isPart(to))
+      val name = plain(SymbolUtils.shortNameOf(symbol))
+      val spelled = plain(line.substring(from, to))
+      !cutsIdentifier && (spelled == name || (EditedSource.ImplicitNames(name) && {
+        val owner = symbol.substring(0, symbol.lastIndexOf(name)).stripSuffix("`")
+        spelled == plain(SymbolUtils.shortNameOf(owner))
+      }))
+    }
+
+    private def plain(name: String): String = name.stripPrefix("`").stripSuffix("`")
+  }
+
+  private object EditedSource {
+    private val ImplicitNames = Set("<init>", "apply", "unapply")
+  }
+
+  /** The source, if its content differs from what was compiled. Documents without
+    * an MD5 can't be checked and are trusted. */
+  private def editedSource(docs: Vector[TextDocument], sourcePath: os.Path): Option[EditedSource] =
+    docs.headOption.map(_.md5).filter(_.nonEmpty).flatMap { compiledMd5 =>
+      try {
+        val bytes = os.read.bytes(sourcePath)
+        val md5 = java.security.MessageDigest.getInstance("MD5").digest(bytes).map(b => f"$b%02X").mkString
+        Option.when(!md5.equalsIgnoreCase(compiledMd5))(new EditedSource(new String(bytes, "UTF-8")))
+      } catch { case _: java.io.IOException => None }
+    }
 
   /** Parse direct workspace inheritance edges from compiler-resolved SemanticDB
     * metadata: member overrides and class/trait parent types. */
@@ -233,6 +291,10 @@ object SemanticdbIndexing extends StrictLogging {
     * semanticdb emits partial symbols. The caller should fall back to source parsing
     * for the ref occurrences when `complete=false` (defs in SymbolTable are still
     * authoritative — DEFINITION occurrences are full symbols).
+    *
+    * When the source was edited since the compile, only occurrences whose name is
+    * still at the recorded position are returned (no locals: their symbols carry
+    * no name to check). The caller fills the gaps from source.
     */
   def parseOccurrences(semPath: os.Path, sourcePath: os.Path): ResolvedFile = {
     val bytes = os.read.bytes(semPath)
@@ -254,7 +316,12 @@ object SemanticdbIndexing extends StrictLogging {
       SymbolDefinition(occ.symbol, shortName, isType, range, sourcePath)
     }
     val complete = refs.forall(o => isFullSymbol(o.symbol))
-    ResolvedFile(refs, localDefs, complete)
+    editedSource(docs.toVector, sourcePath) match {
+      case Some(source) =>
+        val valid = refs.filter(r => !SymbolUtils.isLocalSymbol(r.symbol) && source.names(r.range, r.symbol))
+        ResolvedFile(valid, Vector.empty, complete)
+      case None => ResolvedFile(refs, localDefs, complete)
+    }
   }
 
   /** A full SemanticDB symbol has an owner prefix containing `/` (e.g. `_empty_/utils.`,

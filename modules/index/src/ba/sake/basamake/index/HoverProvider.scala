@@ -11,9 +11,10 @@ import ba.sake.basamake.index.javasrc.JavaHoverExtractor
   * declaration location (file + 0-based line). */
 case class HoverInfo(signature: String, doc: Option[String], defPath: os.Path, defLine: Int) {
 
-  /** Render as LSP markdown: bold signature, docs, location footer. */
+  /** Render as LSP markdown: signature, docs, location footer. The signature is
+    * a code block: `List<String>` or `xs: Int*` are not markdown. */
   def markdown: String = {
-    val sb = new StringBuilder(s"**${signature}**")
+    val sb = new StringBuilder(s"```${if (defPath.ext == "java") "java" else "scala"}\n$signature\n```")
     doc.foreach(d => sb.append("\n\n").append(d))
     sb.append(s"\n\n— ${defPath.last}:${defLine + 1}")
     sb.toString
@@ -51,7 +52,7 @@ class HoverProvider(val workspaceIndex: WorkspaceIndex) extends StrictLogging {
     if (symbols.isEmpty) None
     else
       symbols.iterator
-        .flatMap(sym => workspaceIndex.getSymbol(sym, depCandidates))
+        .flatMap(sym => workspaceIndex.getSymbolIn(path, sym, depCandidates))
         .flatMap(renderDef)
         .nextOption()
   }

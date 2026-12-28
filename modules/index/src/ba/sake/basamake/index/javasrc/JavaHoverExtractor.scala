@@ -23,7 +23,7 @@ import ba.sake.basamake.index.DocCommentCleaner
 object JavaHoverExtractor {
 
   def parse(content: String): Option[CompilationUnit] = {
-    val res: ParseResult[CompilationUnit] = new JavaParser().parse(content)
+    val res: ParseResult[CompilationUnit] = new JavaParser(JavaParserConfig.raw).parse(content)
     if (res.getResult.isPresent) Some(res.getResult.get()) else None
   }
 
@@ -46,7 +46,8 @@ object JavaHoverExtractor {
   private def findNode(onLine: Vector[(Node, String)], shortName: String, range: Range): Option[(Node, String)] = {
     val targetCol = range.startCharacter + 1 // javaparser columns are 1-based
     onLine
-      .find { case (_, name) => name == shortName }
+      .find { case (n, name) => name == shortName && nameRange(n).exists(_.begin.column == targetCol) }
+      .orElse(onLine.find { case (_, name) => name == shortName })
       .orElse {
         onLine.find { case (n, _) =>
           nameRange(n).exists(r => r.begin.column <= targetCol && targetCol <= r.end.column)

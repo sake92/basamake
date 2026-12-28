@@ -6,6 +6,7 @@ import scala.meta.internal.semanticdb.Range
 import java.io.{ByteArrayOutputStream, ByteArrayInputStream, DataOutputStream, DataInputStream}
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import com.typesafe.scalalogging.StrictLogging
 
 /** LMDB persistence for dependency indexes. Writes are STREAMED: definitions go
@@ -31,6 +32,7 @@ object LmdbSerializer extends StrictLogging {
   // 1GB — the JDK src.zip index (~570k symbols) exceeds 100MB. LMDB mapsize is
   // address space only; data.mdb still grows on disk as needed. Must stay >= the
   // largest saved index, also for read-only opens.
+  private val MaxKeyBytes = 511 // LMDB's compile-time default
   private val MapSize = 1L * 1024 * 1024 * 1024 // 1GB
 
   // lmdbjava requires DIRECT buffers for keys/values. Allocating a fresh one per
@@ -72,6 +74,8 @@ object LmdbSerializer extends StrictLogging {
     override def add(symDef: SymbolDefinition): Unit = {
       if (SymbolUtils.isLocalSymbol(symDef.symbol)) return
       val keyBytes = symDef.symbol.getBytes("UTF-8")
+      // LMDB rejects longer keys; one such symbol must not abort its whole file
+      if (keyBytes.length > MaxKeyBytes) return
       val valueBytes = serialize(symDef, cacheDir)
       db.put(txn, keyBuf.fill(keyBytes), valBuf.fill(valueBytes))
       counter += 1
@@ -149,7 +153,8 @@ object LmdbSerializer extends StrictLogging {
   private final case class SharedEnv(
       env: Env[ByteBuffer],
       db: Dbi[ByteBuffer],
-      stamp: (Long, Long)
+      stamp: (Long, Long),
+      lock: ReentrantReadWriteLock = new ReentrantReadWriteLock()
   )
   private val sharedEnvs = new ConcurrentHashMap[os.Path, SharedEnv]()
   private val envOpenLocks = new ConcurrentHashMap[os.Path, Object]()
@@ -165,9 +170,12 @@ object LmdbSerializer extends StrictLogging {
       val again = sharedEnvs.get(path)
       if (again != null && again.stamp == stamp) return again
       if (again != null) {
+        sharedEnvs.remove(path, again)
+        // closing under a running read txn would crash the JVM (unmapped memory)
+        again.lock.writeLock().lock()
         try again.env.close()
         catch { case _: Exception => () }
-        sharedEnvs.remove(path, again)
+        finally again.lock.writeLock().unlock()
       }
       val env =
         try {
@@ -185,15 +193,30 @@ object LmdbSerializer extends StrictLogging {
     }
   }
 
+  /** Run `body` in a read txn on the shared env, which stays open meanwhile. */
+  private def reading[T](path: os.Path)(body: (SharedEnv, Txn[ByteBuffer]) => T): T = {
+    var se = sharedEnvFor(path)
+    se.lock.readLock().lock()
+    // replaced between lookup and lock — take the current one
+    while (sharedEnvs.get(path) ne se) {
+      se.lock.readLock().unlock()
+      se = sharedEnvFor(path)
+      se.lock.readLock().lock()
+    }
+    try {
+      val txn = se.env.txnRead()
+      try body(se, txn)
+      finally txn.close()
+    } finally se.lock.readLock().unlock()
+  }
+
   /** Point lookup of one symbol — reuses the shared read-only env (see
     * [[sharedEnvFor]]), never loads the index into memory. Throws when the env
     * is corrupt/missing (the caller logs and returns None — there is no
     * corruption recovery; atomic tmp+rename publishing and CacheMetadata
     * version/staleness checks keep indexes trustworthy). */
-  def get(path: os.Path, symbol: String): Option[SymbolDefinition] = {
-    val se = sharedEnvFor(path)
-    val txn = se.env.txnRead()
-    try {
+  def get(path: os.Path, symbol: String): Option[SymbolDefinition] =
+    reading(path) { (se, txn) =>
       val keyBytes = symbol.getBytes("UTF-8")
       val keyBuf = keyBufferFor(keyBytes)
       val valBuf = se.db.get(txn, keyBuf)
@@ -203,18 +226,15 @@ object LmdbSerializer extends StrictLogging {
         valBuf.get(arr)
         Some(deserialize(arr, symbol, path))
       }
-    } finally txn.close()
-  }
+    }
 
   /** Prefix scan: every symbol key starting with `prefix`, in key order.
     * Used when a member-call candidate misses exactly (the compiler's overload
     * index is unknowable at parse time): `pkg/Foo.pure(` matches `pure().`,
     * `pure(+1).`, … but NOT other names sharing the name prefix (`pureEffect`).
     * Bounded by `maxResults`. Reuses the shared read-only env like [[get]]. */
-  def getPrefix(path: os.Path, prefix: String, maxResults: Int = 32): Vector[SymbolDefinition] = {
-    val se = sharedEnvFor(path)
-    val txn = se.env.txnRead()
-    try {
+  def getPrefix(path: os.Path, prefix: String, maxResults: Int = 32): Vector[SymbolDefinition] =
+    reading(path) { (se, txn) =>
       val prefixBytes = prefix.getBytes("UTF-8")
       val keyBuf = keyBufferFor(prefixBytes)
       val cursor = se.db.openCursor(txn)
@@ -242,8 +262,7 @@ object LmdbSerializer extends StrictLogging {
         }
         results.result()
       } finally cursor.close()
-    } finally txn.close()
-  }
+    }
 
   /** Per-thread reusable key buffer (grows on demand). Safe: the value buffer
     * returned by `db.get` aliases THIS buffer's memory, but callers copy the

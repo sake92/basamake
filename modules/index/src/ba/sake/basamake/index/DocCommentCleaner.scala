@@ -1,5 +1,7 @@
 package ba.sake.basamake.index
 
+import scala.util.matching.Regex
+
 /** Lightweight scaladoc/javadoc → markdown cleanup for hover popups.
   *
   * - Strips `/**`/`*/` fences and leading `*` decoration
@@ -11,6 +13,10 @@ package ba.sake.basamake.index
 object DocCommentCleaner {
 
   private val ScalaDocCodeBlock = """(?s)\{\{\{\R?(.*?)\R?\}\}\}""".r
+
+  private val HtmlTag =
+    ("""(?i)</?(?:a|b|blockquote|br|caption|center|cite|code|dd|div|dl|dt|em|font|h[1-6]|hr|i|img|kbd|li|ol|p|pre|""" +
+      """small|span|strong|sub|sup|table|tbody|td|tfoot|th|thead|tr|tt|u|ul|var)(?:\s[^>]*)?/?>""").r
 
   def clean(raw: String): String = {
     val body = stripFences(raw)
@@ -35,17 +41,18 @@ object DocCommentCleaner {
     val linkRe = """\{@(?:link|value)\s+([^\s}]+)(?:\s+([^}]*))?\}""".r
     s = linkRe.replaceAllIn(s, m => {
       val label = Option(m.group(2)).map(_.trim).filter(_.nonEmpty)
-      label.getOrElse(m.group(1).split("#").last.split('.').last)
+      // docs may contain `$` and `\\`, which are special in replacements
+      Regex.quoteReplacement(label.getOrElse(m.group(1).split("#").last.split('.').last))
     })
-    // strip HTML tags, keep inner text
-    s = s.replaceAll("""<[^>]+>""", "")
+    // strip HTML tags, keep inner text (`List<String>` and `a < b` are not tags)
+    s = HtmlTag.replaceAllIn(s, "")
     // collapse 3+ blank lines
     s = s.replaceAll("""\n{3,}""", "\n\n")
     s.linesIterator.map(_.stripTrailing).mkString("\n").trim
   }
 
   private def renderScalaDocCodeBlocks(text: String): String =
-    ScalaDocCodeBlock.replaceAllIn(text, m => s"```\n${dedent(m.group(1))}\n```")
+    ScalaDocCodeBlock.replaceAllIn(text, m => Regex.quoteReplacement(s"```\n${dedent(m.group(1))}\n```"))
 
   private def dedent(text: String): String = {
     val lines = text.linesIterator.toList

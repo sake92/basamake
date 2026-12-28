@@ -39,7 +39,34 @@ object PredefSymbols {
     "Array"   -> "scala/Array#",
     // ── java.lang types ────────────────────────────────────────────
     "String" -> "java/lang/String#",
-    "Object" -> "java/lang/Object#"
+    "Object" -> "java/lang/Object#",
+    // scala package object aliases + the implicit java.lang._ import
+    "Throwable"        -> "java/lang/Throwable#",
+    "Exception"        -> "java/lang/Exception#",
+    "RuntimeException" -> "java/lang/RuntimeException#",
+    "Error"            -> "java/lang/Error#",
+    "IllegalArgumentException"      -> "java/lang/IllegalArgumentException#",
+    "IllegalStateException"         -> "java/lang/IllegalStateException#",
+    "UnsupportedOperationException" -> "java/lang/UnsupportedOperationException#",
+    "NullPointerException"          -> "java/lang/NullPointerException#",
+    "Integer"      -> "java/lang/Integer#",
+    "Character"    -> "java/lang/Character#",
+    "Number"       -> "java/lang/Number#",
+    "Class"        -> "java/lang/Class#",
+    "Thread"       -> "java/lang/Thread#",
+    "Math"         -> "java/lang/Math#",
+    "System"       -> "java/lang/System#",
+    "Runnable"     -> "java/lang/Runnable#",
+    "Comparable"   -> "java/lang/Comparable#",
+    "CharSequence" -> "java/lang/CharSequence#",
+    "AutoCloseable" -> "java/lang/AutoCloseable#",
+    // annotations
+    "main"       -> "scala/main#",
+    "deprecated" -> "scala/deprecated#",
+    "unchecked"  -> "scala/unchecked#",
+    "throws"     -> "scala/throws#",
+    "volatile"   -> "scala/volatile#",
+    "transient"  -> "scala/transient#"
   )
 
   /** Term-shaped entries — used when isType=false (companion objects, vals, methods).
@@ -54,6 +81,11 @@ object PredefSymbols {
     "Nil"    -> "scala/collection/immutable/Nil.",
     // ── scala (top-level) term objects ─────────────────────────────
     "None"    -> "scala/None.",
+    "Option"  -> "scala/Option.",
+    "Some"    -> "scala/Some.",
+    "Left"    -> "scala/Left.",
+    "Right"   -> "scala/Right.",
+    "Array"   -> "scala/Array.",
     "Console" -> "scala/Console.",
     "Predef"  -> "scala/Predef.",
     // ── scala.Predef methods (term, method descriptor) ─────────────
@@ -72,7 +104,8 @@ object PredefSymbols {
     */
   def lookup(name: String, isType: Boolean): Option[String] =
     if isType then typeMap.get(name)
-    else termMap.get(name)
+    // Java classes have no companion: `System.out` refers to the class itself
+    else termMap.get(name).orElse(typeMap.get(name).filter(_.startsWith("java/lang/")))
 
   /** Shape-agnostic raw lookup. Returns the stored symbol string for `name`
     * regardless of type/term shape. Checks both maps. Useful when the caller
