@@ -415,6 +415,21 @@ class WorkspaceIndexInvalidateTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
+  test("symbol_table.txt uses workspace-relative paths, absolute outside the workspace") {
+    val root = buildSbtLikeFixture()
+    try {
+      val (idx, st) = freshIndexAt(root)
+      val outside = root / os.up / "outside" / "Dep.scala"
+      st.add(SymbolDefinition("dep/Dep#", "Dep", true, SdbRange(0, 0, 0, 0), outside))
+      idx.testHooks.flushSymbolTableDump()
+
+      val dump = os.read(root / ".basamake" / "symbol_table.txt")
+      assert(dump.contains(",src/main/scala/utils.scala)"), dump)
+      assert(dump.contains(s",$outside)"), dump)
+      assert(!dump.contains(root.toString), dump)
+    } finally os.remove.all(root)
+  }
+
   test("default startup path skips symbol_table.txt (opt-in debug dump)") {
     val root = buildSbtLikeFixture()
     try {

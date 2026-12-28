@@ -76,7 +76,7 @@ Source-parse mode emits CANDIDATE occurrences for dep symbols (dual type/term at
 
 ## Logging & stdout
 
-- `LoggingUtils.configureFileLogging(projectRoot)` — programmatic (no `logback.xml`); **one FILE appender → `.basamake/logs/basamake.log`**, no console appender. Reconfiguration-safe (detaches the old FILE appender). Called from `Main.run()` with the workspace path
+- `LoggingUtils.configureFileLogging(projectRoot)` — programmatic (no `logback.xml`); **one FILE appender → `.basamake/logs/basamake.log`**, no console appender. Reconfiguration-safe (detaches the old FILE appender). Called from `Main.run()` with the workspace path. `WorkspaceRelativeLayout` strips the workspace prefix from paths and `file:` URIs in every message, so log calls just print absolute `os.Path`s
 - **stdout is sacred**: the LSP transport rides on stdout. File-only logging + the auto-flush wrapper (`PrintStream(System.out, true, "UTF-8")` passed to `LSPLauncher`, since lsp4j output buffers otherwise) keep fd 1 JSON-RPC-only. Verify: `strace -e write -f java -jar ...` — fd 1 must never carry text
 
 ## SemanticDB reference

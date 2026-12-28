@@ -2,7 +2,7 @@ package ba.sake.basamake.index.indexing
 
 import scala.jdk.CollectionConverters.*
 import com.typesafe.scalalogging.StrictLogging
-import ba.sake.basamake.index.SymbolTable
+import ba.sake.basamake.index.{SymbolDefinition, SymbolTable}
 
 /** Writes `.basamake/index_sources.txt` (synchronous, cheap — tests rely on it
   * being fresh after invalidate) and `.basamake/symbol_table.txt` (opt-in,
@@ -75,12 +75,22 @@ private[index] final class DebugDumpWriter(
     }
   }
 
+  /** Same shape as `SymbolDefinition.toString`, but with a workspace-relative
+    * path (files outside the workspace stay absolute). */
+  private def renderDefinition(defn: SymbolDefinition): String = {
+    val fields = defn.productIterator.map {
+      case p: os.Path if p.startsWith(workspacePath) => p.relativeTo(workspacePath)
+      case other => other
+    }
+    fields.mkString(s"${defn.productPrefix}(", ",", ")")
+  }
+
   private def writeSymbolTableDump(): Unit = {
     try {
       val dumpDir = workspacePath / ".basamake"
       os.makeDir.all(dumpDir)
       dumpLock.synchronized {
-        os.write.over(dumpDir / "symbol_table.txt", symbolTable.all.toVector.sortBy(_.symbol).mkString("\n"), createFolders = true)
+        os.write.over(dumpDir / "symbol_table.txt", symbolTable.all.toVector.sortBy(_.symbol).map(renderDefinition).mkString("\n"), createFolders = true)
       }
     } catch {
       case e: Exception => logger.warn(s"Failed to write symbol_table.txt: ${e.getMessage}")

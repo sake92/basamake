@@ -24,6 +24,7 @@
 
 - **Never `git add -f` (force-add) anything that is gitignored** — `docs/superpowers/` included. Gitignored files stay untracked; if a gitignored file is already tracked, leave it alone (don't stage, don't commit, don't unstage)
 - Only stage and commit intended, non-ignored changes
+- Git worktrees go in `.worktrees/` at the repo root, flat, with the branch named the same: `git worktree add .worktrees/fix-bla -b fix-bla` (never nested like `.worktrees/fix/bla`)
 
 ## Deder hygiene
 
