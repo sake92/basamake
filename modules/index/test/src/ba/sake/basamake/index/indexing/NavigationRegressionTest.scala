@@ -377,6 +377,25 @@ class NavigationRegressionTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
+  test("requests work while a compile has removed or half-written the semanticdb file") {
+    val root = os.temp.dir(prefix = "navigation")
+    try {
+      val semDir = SemanticdbTestFixtures.writeUtilsMainFixture(root)
+      val main = root / "src" / "main" / "scala" / "Main.scala"
+      os.write.over(main, "object Main { val x = utils.getMsg() }\n")
+      val index = new WorkspaceIndex(root, new InMemorySymbolTable)
+      index.initialize(List(SemanticdbDirs(root, semDir)))
+      index.onDidOpen(main)
+      val semFile = semDir / "META-INF" / "semanticdb" / "src" / "main" / "scala" / "Main.scala.semanticdb"
+      val (line, char) = TestPositions.at(os.read(main), "getMsg")
+      List[() => Unit](() => os.write.over(semFile, Array[Byte](10, 127, 1)), () => os.remove(semFile)).foreach { breakIt =>
+        breakIt()
+        index.onFilesCreated(Set(os.temp("object Other", dir = root / "src", suffix = ".scala"))) // definitions changed: re-resolve
+        assertEquals(index.gotoDefinitions(main, line, char).map(_.path.last), Vector("utils.scala"))
+      }
+    } finally os.remove.all(root)
+  }
+
   // ── dep index ────────────────────────────────────────────────
 
   test("a symbol longer than an LMDB key does not abort the index") {

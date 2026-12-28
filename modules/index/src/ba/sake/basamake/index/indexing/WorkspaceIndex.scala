@@ -740,9 +740,18 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     def fromSource(rf: ResolvedFile) = Option.when(rf.parsed || rf.occurrences.nonEmpty)((rf.occurrences, rf.locals))
     val current = sourceState.sources.get(path)
     val semPathOpt = if (current == null) None else current.semanticdbPath
-    semPathOpt match {
-      case Some(semPath) =>
-        val res = SemanticdbIndexing.parseOccurrences(semPath, path)
+    // A running compile deletes and rewrites these files: a missing or half-written
+    // one means source-parse for now, the compile's invalidate brings the new one.
+    val compiled = semPathOpt.flatMap { semPath =>
+      try Some(semPath -> SemanticdbIndexing.parseOccurrences(semPath, path))
+      catch {
+        case e: Exception =>
+          logger.debug(s"Could not read $semPath, resolving $path from source: ${e.getMessage}")
+          None
+      }
+    }
+    compiled match {
+      case Some((semPath, res)) =>
         if (res.complete) {
           // Gap-merge: semanticdb refs are authoritative where present; the
           // compiler drops occurrences it can't resolve. Fill positions with NO
