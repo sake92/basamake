@@ -17,8 +17,10 @@ class FileChangeWatcher(
     // Keep the old watch alive until the replacement is ready; duplicate events
     // are harmless because BspWatcher debounces them. os-lib owns daemon threads.
     val toWatched = FileChangeWatcher.realToWatched(roots)
+    // Watch the resolved roots: on Linux os-lib checks a new watch against the
+    // resolved path, which never matches events reported under a symlink.
     val next = os.watch.watch(
-      roots,
+      roots.map(FileChangeWatcher.resolve),
       paths => onChanged(paths.map(toWatched)),
       filter = path => filterOnCreated(toWatched(path)))
     watcher.foreach(_.close())
@@ -39,13 +41,16 @@ class FileChangeWatcher(
 
 object FileChangeWatcher {
 
-  /** macOS FSEvents reports symlink-resolved paths (/private/var/... for a watch
-    * on /var/...). Translates them back under the root as it was given, since
+  private def resolve(root: os.Path): os.Path =
+    try os.Path(root.toNIO.toRealPath()) catch { case _: java.io.IOException => root }
+
+  /** Events carry symlink-resolved paths (/private/var/... for a watch on
+    * /var/... on macOS). Translates them back under the root as it was given, since
     * editor URIs and the rest of Basamake use that spelling. Roots are resolved
     * eagerly: a root may be gone by the time its deletion event arrives. */
   private[watcher] def realToWatched(roots: Seq[os.Path]): os.Path => os.Path = {
     val symlinked = roots.flatMap { root =>
-      val real = try os.Path(root.toNIO.toRealPath()) catch { case _: java.io.IOException => root }
+      val real = resolve(root)
       Option.when(real != root)(real -> root)
     }.sortBy { case (real, _) => -real.segmentCount }
     path =>

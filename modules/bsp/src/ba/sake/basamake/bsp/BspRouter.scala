@@ -25,6 +25,8 @@ class BspRouter extends StrictLogging {
     bspRoots.updateAndGet { current =>
       current + (canonical -> (current.getOrElse(canonical, Set.empty) ++ connIds))
     }
+    // directories looked up before may have been cached as having no BSP
+    bootstrapCache.clear()
     logger.debug(s"Registered BSP root $canonical → ${bspRoots.get()(canonical)}")
   }
 
@@ -84,7 +86,7 @@ class BspRouter extends StrictLogging {
               case Some(connIds) if connIds.nonEmpty =>
                 found = Some(connIds)
               case _ => ()
-          catch case _: java.nio.file.NoSuchFileException => ()
+          catch case _: java.io.IOException => () // missing or unreadable
         case cached =>
           found = cached
       // Walk up to parent (stop at root)
