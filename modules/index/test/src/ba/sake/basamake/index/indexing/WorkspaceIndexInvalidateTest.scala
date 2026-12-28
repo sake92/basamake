@@ -53,7 +53,7 @@ class WorkspaceIndexInvalidateTest extends FunSuite {
 
       // Before invalidate: source parser cannot resolve `ext` → no getMsg symbol
       val before = idx.findSymbolsAt(mainFile, 2, 18)
-      assert(!before.exists(_.contains("getMsg")), s"expected unresolved before invalidate, got $before")
+      assert(!before.exists(_.contains("utils.getMsg")), s"expected unresolved before invalidate, got $before")
 
       // Simulate the bug: sourceRoot = LSP process cwd (parent of the project), not the project base
       val wrongRoot = root / os.up

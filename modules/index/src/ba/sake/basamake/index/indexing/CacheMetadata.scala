@@ -26,9 +26,10 @@ object CacheMetadata {
 
   val FileName = "metadata.json"
 
-  /** Bump when LmdbSerializer's on-disk value format changes (see LmdbSerializer).
+  /** Bump when LmdbSerializer's on-disk value format changes (see LmdbSerializer)
+    * or when the extractors emit different symbols for the same source.
     * No backward compat — a mismatch invalidates the cache and triggers a reindex. */
-  val FormatVersion = 1 // bump when the LMDB value format changes; old caches reindex once
+  val FormatVersion = 2 // old caches reindex once
 
   /** Read metadata from the cache dir. None when missing or corrupt. */
   def load(cacheDir: os.Path): Option[CacheMetadata] = {

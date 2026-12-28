@@ -13,8 +13,10 @@ import ba.sake.basamake.index.{SymbolTable, SymbolDefinition, SymbolUtils, Resol
   * Together with `ScalaDefinitionsExtractor`, yields a full per-file
   * `SemanticdbFileSlice`-shaped result from `.scala` text alone, no compiler needed.
   *
-  * Non-goals (v1): infix operator resolution, package-qualified refs, anonymous
-  * given resolution, static overload picking, `this`/`super`/self-parameter.
+  * There is no type inference: a member selection resolves when the qualifier's
+  * type is written down (declared type, `new X`, `X(...)`, declared result type)
+  * in this file. Overloads are not picked and only parents named in this file are
+  * searched for inherited members. Anonymous givens have no symbol.
   */
 class ScalaReferencesResolver(symbolTable: SymbolTable) extends StrictLogging {
 
@@ -36,34 +38,38 @@ class ScalaReferencesResolver(symbolTable: SymbolTable) extends StrictLogging {
           resolveInternal(fileName, src)
         case Left(err) =>
           logger.error(s"Failed to parse Scala source '${path}': ${err}")
-          ResolvedFile.empty
+          ResolvedFile.failed
       }
     } catch {
       case NonFatal(e) =>
         // One unhandled tree shape must never abort workspace indexing — log
         // (MatchError's message names the tree class) and degrade to empty.
         logger.warn(s"Failed to resolve references in ${path}: ${e.getClass.getSimpleName}: ${e.getMessage}")
-        ResolvedFile.empty
+        ResolvedFile.failed
     }
 
   // ── mutable state (cleared per resolve call) ──────────────────
 
-  private val scopeStack = ScopeStack(symbolTable)
+  private val scopeStack = ScopeStack(symbolTable, scalaRules = true)
   private val occurrences = mutable.ArrayBuffer.empty[ReferenceOccurrence]
   private val locals = mutable.ArrayBuffer.empty[SymbolDefinition]
   private var localIdx: Int = 0
-  private var topLevelPkgOwner: String = "_empty_/"
-  private var wrapper: Option[String] = None
+  private var currentFileName: String = ""
   private var currentOwner: String = "_empty_/"
-  private var methodDepth: Int = 0
+  /** > 0 inside a method body, block, lambda, …: definitions there are locals. */
+  private var localDepth: Int = 0
   private var currentPath: os.Path = uninitialized
-  /** name → declared-type candidate symbols (dep types) of a val/var/param —
-    * member calls on typed locals fall back to them (`io.flatMap` → IO#flatMap).
-    * Cleared per resolve; a shadowed name keeps the OUTER type (rare, and the
-    * candidates only fire on a member miss). */
-  private val localTypeCandidates = mutable.Map.empty[String, List[String]]
-  /** type-param name → context-bound candidate symbols (`[F[_]: Monad]` → F → [cats/Monad#]). */
-  private val tparamBounds = mutable.Map.empty[String, List[String]]
+  /** value/method symbol → plausible symbols of its (result) type. */
+  private val typesOf = mutable.Map.empty[String, List[String]]
+  /** class/object symbol → its parents, for templates of this file. */
+  private val parentsOf = mutable.Map.empty[String, List[String]]
+  /** Enclosing templates' owners, innermost first (`this`). */
+  private var templateOwners: List[String] = Nil
+  /** Locals allocated ahead of their definition (a block's names are visible in
+    * the whole block), keyed by the position of the defining name. */
+  private val hoisted = mutable.Map.empty[Int, String]
+  /** (line, column) of a definition name in this file → its method symbols. */
+  private var methodsByPosition: Map[(Int, Int), List[String]] = Map.empty
 
   // ── main traversal ───────────────────────────────────────────
 
@@ -71,899 +77,834 @@ class ScalaReferencesResolver(symbolTable: SymbolTable) extends StrictLogging {
     occurrences.clear()
     locals.clear()
     localIdx = 0
-    methodDepth = 0
-    localTypeCandidates.clear()
-    tparamBounds.clear()
-    topLevelPkgOwner = ExtractorShared.extractPackageOwner(src.stats)
-    wrapper = ExtractorShared.computeWrapper(fileName, topLevelPkgOwner)
-    // start from the empty package like the extractor — nested `package` statements
-    // accumulate onto the ENCLOSING owner in resolvePkg, so the initial owner must
-    // be neutral (_empty_/), not the top-level package (which would double it)
+    localDepth = 0
+    typesOf.clear()
+    parentsOf.clear()
+    templateOwners = Nil
+    hoisted.clear()
+    scopeStack.clear()
+    currentFileName = fileName
     currentOwner = "_empty_/"
+    methodsByPosition = symbolTable.byPath(currentPath).toList
+      .filter(_.symbol.endsWith(")."))
+      .groupMap(d => (d.range.startLine, d.range.startCharacter))(_.symbol)
 
-    val topLevelOwner = wrapper.getOrElse(topLevelPkgOwner)
     // sbt's implicit imports (`import sbt._` + `import Keys._`, Keys shadowing
-    // sbt) — only for `.sbt` files. Pushed FIRST so the file's own top-level
-    // owner scope and locals stay above and shadow them, and explicit `import`
-    // statements in the file (pushed later on top) shadow them too.
-    val sbtImplicitImports =
-      if (ScalaFileStyle.fromFileName(fileName) == ScalaFileStyle.Sbt)
-        Some(ImportScopeData(explicit = Map.empty, wildcards = List("sbt/Keys.", "sbt/"), unimports = Set.empty))
-      else None
-    sbtImplicitImports.foreach(scopeStack.push)
+    // sbt) — only for `.sbt` files. Pushed FIRST so the file's own definitions
+    // and explicit imports shadow them.
+    if (ScalaFileStyle.fromFileName(fileName) == ScalaFileStyle.Sbt)
+      scopeStack.push(ImportScopeData(explicit = Map.empty, wildcards = List("sbt/Keys.", "sbt/"), unimports = Set.empty))
     scopeStack.push(OwnerScope(topLevelOwner))
-    scopeStack.push(LocalScope(collection.mutable.Map.empty[String, String]))
-    try resolveStats(src.stats)
-    finally {
-      scopeStack.pop()
-      scopeStack.pop()
-      sbtImplicitImports.foreach(_ => scopeStack.pop())
-    }
+    scopeStack.push(newLocalScope())
+    recordMemberTypes(src.stats)
+    src.stats.foreach(resolveTree)
 
     ResolvedFile(occurrences.toVector, locals.toVector)
   }
 
-  // ── stat resolution ──────────────────────────────────────────
-
-  private def resolveStats(stats: List[Stat]): Unit = {
-    stats.foreach(resolveStat)
-  }
-
-  private def resolveStat(stat: Stat): Unit = {
-    stat match {
-      case p: Pkg =>
-        resolvePkg(p)
-      case po: Pkg.Object =>
-        resolvePkgObject(po)
-      case c: Defn.Class =>
-        resolveClass(c)
-      case t: Defn.Trait =>
-        resolveTrait(t)
-      case o: Defn.Object =>
-        resolveObjectDef(o)
-      case e: Defn.Enum =>
-        resolveEnum(e)
-      case d: Defn.Def =>
-        resolveDef(d)
-      case dd: Decl.Def =>
-        resolveDeclDef(dd)
-      case v: Defn.Val =>
-        resolveVal(v)
-      case dv: Decl.Val =>
-        resolveDeclVal(dv)
-      case vr: Defn.Var =>
-        resolveVar(vr)
-      case dvr: Decl.Var =>
-        resolveDeclVar(dvr)
-      case g: Defn.Given =>
-        resolveGiven(g)
-      case eg: Defn.ExtensionGroup =>
-        resolveExtensionGroup(eg)
-      case b: Term.Block =>
-        resolveBlock(b)
-      case t: Term =>
-        resolveTerm(t, inCallContext = false)
-      case imp: Import =>
-        resolveImport(imp)
-      case _ => ()
-    }
+  /** Dispatch any tree. Shapes without own scoping rules just recurse, so refs
+    * inside `if`, `match`, `for`, interpolators, … are never lost. */
+  private def resolveTree(tree: Tree): Unit = tree match {
+    case t: Term               => resolveTerm(t, inCallContext = false)
+    case t: Type               => resolveType(t)
+    case i: Init               => resolveInit(i)
+    case c: Case               => resolveCase(c)
+    case p: Pat                => resolvePat(p)
+    case g: Enumerator.Generator     => resolveTree(g.rhs); resolvePat(g.pat)
+    case g: Enumerator.CaseGenerator => resolveTree(g.rhs); resolvePat(g.pat)
+    case v: Enumerator.Val           => resolveTree(v.rhs); resolvePat(v.pat)
+    case p: Pkg                => resolvePkg(p)
+    case po: Pkg.Object        => resolvePkgObject(po)
+    case c: Defn.Class         => resolveClass(c)
+    case t: Defn.Trait         => resolveTrait(t)
+    case o: Defn.Object        => resolveObject(o)
+    case e: Defn.Enum          => resolveEnum(e)
+    case ec: Defn.EnumCase     => resolveEnumCase(ec)
+    case d: Defn.Def =>
+      resolveMethod(d.name, d.mods, d.tparams, d.paramss, d.decltpe, Some(d.body))
+    case d: Decl.Def =>
+      resolveMethod(d.name, d.mods, d.tparams, d.paramss, Some(d.decltpe), None)
+    case v: Defn.Val  => resolveValue(v.mods, v.pats, v.decltpe, Some(v.rhs))
+    case v: Defn.Var  => resolveValue(v.mods, v.pats, v.decltpe, Some(v.body), isVar = true)
+    case v: Decl.Val  => resolveValue(v.mods, v.pats, Some(v.decltpe), None)
+    case v: Decl.Var  => resolveValue(v.mods, v.pats, Some(v.decltpe), None, isVar = true)
+    case t: Defn.Type =>
+      resolveMods(t.mods)
+      withTparams(t.tparams) { resolveTree(t.body); resolveTree(t.bounds) }
+    case t: Decl.Type =>
+      resolveMods(t.mods)
+      withTparams(t.tparams) { resolveTree(t.bounds) }
+    case g: Defn.Given         => resolveGiven(g)
+    case g: Defn.GivenAlias    => resolveGivenAlias(g)
+    case eg: Defn.ExtensionGroup => resolveExtensionGroup(eg)
+    case c: Ctor.Secondary     => resolveSecondaryCtor(c)
+    case imp: Import =>
+      // stays in scope for the rest of the enclosing block/template
+      ImportScope.parse(imp, scopeStack, emitImportRef).foreach(scopeStack.push)
+    case exp: Export =>
+      exp.importers.foreach(ImportScope.parseImporter(_, scopeStack, emitImportRef))
+    case other => other.children.foreach(resolveTree)
   }
 
   // ── emit helpers ─────────────────────────────────────────────
-  // NOTE (Task 0): definition occurrences are NOT emitted here. Global defs
-  // live in SymbolTable (populated by ScalaDefinitionsExtractor); local defs
-  // are recorded via `addLocal` into the `locals` Vector. This pass emits
-  // REFERENCE occurrences only. WorkspaceIndex queries look up def sites via
-  // SymbolTable / openFilesLocalDefinitions.
+  // Definition occurrences are NOT emitted here. Global defs live in SymbolTable
+  // (populated by ScalaDefinitionsExtractor); local defs are recorded via
+  // `bindLocal` into the `locals` Vector.
 
-  private def emitRef(pos: Position, symbol: String): Unit = {
-    val range = PositionUtils.toRange(pos)
-    occurrences += ReferenceOccurrence(symbol, range)
-  }
+  private def emitRef(pos: Position, symbol: String): Unit =
+    occurrences += ReferenceOccurrence(symbol, PositionUtils.toRange(pos))
 
-  private def emitRefUnresolved(pos: Position): Unit = {
-    val range = PositionUtils.toRange(pos)
-    occurrences += ReferenceOccurrence("", range)
-  }
+  private def emitRefUnresolved(pos: Position): Unit = emitRef(pos, "")
 
-  /** Emit dep candidates for an unresolved name; empty-symbol ref when none. */
+  /** Emit candidates for an unresolved name; empty-symbol ref when none. */
   private def emitCandidatesOrUnresolved(pos: Position, name: String, isType: Boolean): Unit = {
-    val cands = scopeStack.lookupCandidates(name, isType)
+    val cands = unverified(name, isType)
     if (cands.nonEmpty) cands.foreach(sym => emitRef(pos, sym))
     else emitRefUnresolved(pos)
   }
 
-  private def addLocal(pos: Position, symbol: String, shortName: String, isType: Boolean): Unit = {
-    val range = PositionUtils.toRange(pos)
-    locals += SymbolDefinition(symbol, shortName, isType, range, currentPath)
+  /** Plausible dep symbols of an unresolved name: imports, then members inherited
+    * from dep parents of the enclosing templates (`test(...)` in a FunSuite). */
+  private def unverified(name: String, isType: Boolean): List[String] = {
+    val imported = scopeStack.lookupCandidates(name, isType)
+    if (imported.nonEmpty || isType) imported
+    else
+      templateOwners.flatMap(allParents).filter(isDepType).flatMap { parent =>
+        List(SymbolUtils.methodSymbol(parent, name, 0), SymbolUtils.termSymbol(parent, name))
+      }.distinct
   }
 
-  private def nextLocalSymbol(): String = {
-    val sym = SymbolUtils.localSymbol(localIdx)
-    localIdx += 1
+  private def emitImportRef(tree: Tree, sym: String): Unit = {
+    val resolved =
+      if (sym.nonEmpty) sym
+      else tree match {
+        case t: Term.Name => lookup(t.value, isType = false, inCallContext = false).getOrElse("")
+        case _            => ""
+      }
+    emitRef(tree.pos, resolved)
+  }
+
+  // ── scopes and locals ────────────────────────────────────────
+
+  private def newLocalScope(): LocalScope = LocalScope(mutable.Map.empty[String, String])
+
+  /** Run `body` and drop every scope it pushed (incl. its imports). */
+  private def scoped[T](body: => T): T = {
+    val before = scopeStack.size
+    try body
+    finally while (scopeStack.size > before) scopeStack.pop()
+  }
+
+  private def inLocalContext[T](body: => T): T = {
+    localDepth += 1
+    try scoped { scopeStack.push(newLocalScope()); body }
+    finally localDepth -= 1
+  }
+
+  private def isLocalContext: Boolean = localDepth > 0
+
+  /** Allocate `local<N>` for the name at `pos` and bind it in the current scope.
+    * A name already hoisted by its block keeps its symbol. */
+  private def bindLocal(name: String, pos: Position, isType: Boolean = false, isTypeBinding: Boolean = false): String = {
+    val sym = hoisted.remove(pos.start).getOrElse {
+      val fresh = SymbolUtils.localSymbol(localIdx)
+      localIdx += 1
+      locals += SymbolDefinition(fresh, name, isType, PositionUtils.toRange(pos), currentPath)
+      fresh
+    }
+    scopeStack.addLocalBinding(if (isType || isTypeBinding) ScopeStack.typeKey(name) else name, sym)
     sym
   }
 
-  // ── effective owner (wrapper-aware) ──────────────────────────
-
-  private def effectiveOwner: String =
-    ExtractorShared.ifWrapperOwner(currentOwner, wrapper, topLevelPkgOwner)
-
-  /** Push `ownerKey` + a self-name LocalScope, run `body`, restore the owner.
-    * Mirrors JavaReferencesResolver.withOwner. */
-  private def withOwner[T](ownerKey: String, name: String)(body: => T): T = {
-    val oldOwner = currentOwner
-    currentOwner = ownerKey
-    scopeStack.push(OwnerScope(ownerKey))
-    scopeStack.push(LocalScope(collection.mutable.Map(name -> ownerKey)))
-    try body
-    finally {
-      scopeStack.pop()
-      scopeStack.pop()
-      currentOwner = oldOwner
+  /** Bind the names a local stat list defines before resolving any of it. */
+  private def hoist(stats: List[Stat]): Unit = {
+    def add(name: Name, isType: Boolean = false): Unit =
+      if (name.value.nonEmpty) hoisted(name.pos.start) = bindLocal(name.value, name.pos, isType)
+    stats.foreach {
+      case d: Defn.Def    => add(d.name)
+      case v: Defn.Val    => patVars(v.pats).foreach(p => add(p.name))
+      case v: Defn.Var    => patVars(v.pats).foreach(p => add(p.name))
+      case g: Defn.GivenAlias => add(g.name)
+      case g: Defn.Given  => add(g.name)
+      case o: Defn.Object => add(o.name)
+      case t: Defn.Type   => add(t.name, isType = true)
+      case t: Defn.Trait  => add(t.name, isType = true)
+      case e: Defn.Enum   => add(e.name, isType = true)
+      case c: Defn.Class  =>
+        add(c.name, isType = true)
+        // `Foo(1)` on a local case class
+        if (c.mods.exists(_.is[Mod.Case])) hoistedSymbol(c.name).foreach(scopeStack.addLocalBinding(c.name.value, _))
+      case _ => ()
     }
   }
 
-  /** Emit a local + push a LocalScope per non-wildcard type param, run `body`,
-    * pop exactly those scopes. Replaces the hand-counted
-    * `tparams.foreach(resolveTparam)` + pop-N blocks. */
-  private def withTparamScopes(tparams: List[Type.Param])(body: => Unit): Unit = {
-    val scopesBefore = scopeStack.size
-    tparams.foreach(resolveTparam)
-    try body
-    finally (0 until (scopeStack.size - scopesBefore)).foreach(_ => scopeStack.pop())
-  }
+  private def hoistedSymbol(name: Name): Option[String] = hoisted.get(name.pos.start)
 
-  private def isInsideMethod: Boolean = methodDepth > 0
+  private def patVars(pats: List[Pat]): List[Pat.Var] =
+    pats.flatMap(_.collect { case pv: Pat.Var => pv })
+
+  /** Bind type params as locals for the duration of `body`. */
+  private def withTparams(tparams: List[Type.Param])(body: => Unit): Unit = scoped {
+    if (tparams.nonEmpty) scopeStack.push(newLocalScope())
+    val syms = tparams.map { tp =>
+      Option.when(tp.name.value.nonEmpty)(bindLocal(tp.name.value, tp.name.pos, isTypeBinding = true))
+    }
+    tparams.zip(syms).foreach { (tp, sym) =>
+      // context/view bounds, `<: Upper`, `>: Lower`
+      tp.children.filterNot(_ eq tp.name).foreach(resolveTree)
+      // members of the bounds are reachable on `fa: F[Int]` (`fa.map` → cats/Monad#map)
+      val bounds = tp.cbounds ++ tp.tbounds.hi
+      sym.foreach(s => typesOf(s) = bounds.flatMap(typeSymbols).distinct)
+    }
+    body
+  }
 
   // ── lookup convenience ───────────────────────────────────────
 
-  private def lookup(name: String, isType: Boolean, inCallContext: Boolean): Option[String] = {
+  private def lookup(name: String, isType: Boolean, inCallContext: Boolean): Option[String] =
     scopeStack.lookup(name, isType, inCallContext)
-      .orElse(PredefSymbols.lookup(name, isType))
+      .orElse(if (scopeStack.isImportedFromDep(name, isType)) None else PredefSymbols.lookup(name, isType))
       .orElse(scopeStack.probeEmptyPackage(name, isType))
-      .orElse(wrapperScan(topLevelPkgOwner, name, isType))
-  }
+      .orElse(ScopeStack.wrapperMember("_empty_/", name, isType, symbolTable))
 
-  /** Cross-file top-level wrapper divergence: another file's top-level def lives
-    * under `pkg/Other$package.<name>...`, not under this file's wrapper.
-    * When the scope walk misses, look up the symbols of THIS package with that
-    * short name (O(1) index — never a full-table scan) and regex-filter them.
-    * Only runs on miss — cheap.
-    */
-  private def wrapperScan(pkgOwner: String, name: String, isType: Boolean): Option[String] = {
-    val escName = java.util.regex.Pattern.quote(SymbolUtils.escapedName(name))
-    val pkg     = java.util.regex.Pattern.quote(pkgOwner)
-    // Regex: <pkg>/<anything>$package.<escName>(...).   (methods)
-    //     or: <pkg>/<anything>$package.<escName>.         (vals/objects)
-    //     or: <pkg>/<anything>$package.<escName>#          (types)
-    val methodPat = s"^${pkg}.*\\$$package\\.$escName\\(.*\\)\\.$$".r.pattern
-    val termPat   = s"^${pkg}.*\\$$package\\.$escName\\.$$".r.pattern
-    val typePat   = s"^${pkg}.*\\$$package\\.$escName#$$".r.pattern
-    symbolTable.symbolsIn(pkgOwner, name).find { k =>
-      if isType then typePat.matcher(k).matches()
-      else methodPat.matcher(k).matches() || termPat.matcher(k).matches()
-    }
-  }
+  /** Owner for definitions at the current position, wrapper-aware. */
+  private def topLevelOwner: String = ExtractorShared.topLevelOwner(currentOwner, currentFileName)
+
+  /** Symbol of the method whose name is at `pos` — as indexed, so the overload
+    * index is right; index 0 when the file is not in the table. */
+  private def methodSymbolAt(name: Name): String =
+    methodsByPosition.getOrElse((name.pos.startLine, name.pos.startColumn), Nil)
+      .find(s => SymbolUtils.shortNameOf(s) == SymbolUtils.escapedName(name.value))
+      .getOrElse(SymbolUtils.methodSymbol(topLevelOwner, name.value, 0))
 
   // ── package ──────────────────────────────────────────────────
 
   private def resolvePkg(p: Pkg): Unit = {
-    val segs = p.ref.toString.split('.').toList
+    val oldOwner = currentOwner
     // accumulate onto the enclosing package owner — nested package statements
     // (`package scala` + `package collection`) must NOT drop the outer segments
-    val pkgOwner = ExtractorShared.mkPackageOwner(currentOwner, segs)
-
-    val oldOwner = currentOwner
-    currentOwner = pkgOwner
-
-    val isFilesTopPackage = pkgOwner == topLevelPkgOwner
-    val pushedWrapper = isFilesTopPackage && wrapper.isDefined
-    scopeStack.push(OwnerScope(pkgOwner))
-    if (pushedWrapper) scopeStack.push(OwnerScope(wrapper.get))
-    try resolveStats(p.body)
-    finally {
-      if (pushedWrapper) scopeStack.pop()
-      scopeStack.pop()
+    currentOwner = ExtractorShared.mkPackageOwner(currentOwner, p.ref.toString.split('.').toList)
+    scoped {
+      scopeStack.push(OwnerScope(currentOwner))
+      scopeStack.push(OwnerScope(topLevelOwner))
+      recordMemberTypes(p.stats)
+      p.stats.foreach(resolveTree)
     }
-
     currentOwner = oldOwner
   }
-
-  // ── package object ───────────────────────────────────────────
 
   private def resolvePkgObject(po: Pkg.Object): Unit = {
     val pkgOwner = ExtractorShared.mkPackageOwnerForPkgObj(currentOwner, po.name.value)
-    val pkgObjOwner = SymbolUtils.termSymbol(pkgOwner, "package")
+    resolveMods(po.mods)
+    scoped {
+      // the package's own members are visible inside its package object
+      scopeStack.push(OwnerScope(pkgOwner))
+      resolveTemplate(SymbolUtils.termSymbol(pkgOwner, "package"), po.templ)
+    }
+  }
 
+  // ── classes, traits, objects, enums ──────────────────────────
+
+  /** Resolve parents, derives clause and members of `owner`'s template. */
+  private def resolveTemplate(owner: String, templ: Template, ctorParams: List[List[Term.Param]] = Nil, extraOwners: List[String] = Nil): Unit = {
     val oldOwner = currentOwner
-    currentOwner = pkgObjOwner
+    val oldTemplates = templateOwners
+    scoped {
+      // ctor args of parents see the ctor params but not the members
+      val inits = templ.inits
+      parentsOf(owner) = inits.flatMap(i => typeSymbols(i.tpe)).distinct
+      scopeStack.push(newLocalScope())
+      if (isLocalContext) resolveParams(ctorParams, None)
+      else ctorParams.flatten.foreach { p =>
+        val field = ExtractorShared.fieldSymbol(owner, p.name.value, ExtractorShared.isVarParam(p))
+        scopeStack.addLocalBinding(p.name.value, field)
+        typesOf(field) = paramTypes(p)
+        resolveParamRefs(p)
+      }
+      inits.foreach { init =>
+        resolveType(init.tpe)
+        init.argClauses.foreach(_.values.foreach(resolveTree))
+      }
+      templ.derives.foreach(resolveType)
 
-    // no withOwner here: must NOT add a self-name LocalScope (would shadow inside the package object body)
-    scopeStack.push(OwnerScope(pkgObjOwner))
-    resolveTypeTpeOpt(po.templ.inits)
-    resolveStats(po.templ.stats)
-    scopeStack.pop()
+      val self = templ.body.selfOpt
+      self.flatMap(_.decltpe).foreach { t =>
+        resolveType(t)
+        parentsOf(owner) = (parentsOf(owner) ++ typeSymbols(t)).distinct
+      }
 
+      currentOwner = owner
+      templateOwners = owner :: oldTemplates
+      allParents(owner).reverse.foreach(p => scopeStack.push(OwnerScope(p)))
+      extraOwners.foreach(o => scopeStack.push(OwnerScope(o)))
+      scopeStack.push(OwnerScope(owner))
+      scopeStack.push(newLocalScope())
+      self.filter(_.name.value.nonEmpty).foreach { s =>
+        typesOf(bindLocal(s.name.value, s.name.pos)) = List(owner)
+      }
+      if (isLocalContext) hoist(templ.body.stats)
+      else recordMemberTypes(templ.body.stats)
+      templ.body.stats.foreach(resolveTree)
+    }
+    templateOwners = oldTemplates
     currentOwner = oldOwner
   }
 
-  // ── class ────────────────────────────────────────────────────
+  /** Transitive parents of `owner` as far as this file names them. */
+  private def allParents(owner: String): List[String] = {
+    val seen = mutable.LinkedHashSet.empty[String]
+    def visit(sym: String): Unit =
+      parentsOf.getOrElse(sym, Nil).foreach(p => if (p != owner && seen.add(p)) visit(p))
+    visit(owner)
+    seen.toList
+  }
+
+  /** Owner key of a class-like definition; locals get `local<N>` as well. */
+  private def ownerOf(name: Name, isType: Boolean): String = {
+    if (isLocalContext) bindLocal(name.value, name.pos, isType)
+    if (isType) SymbolUtils.typeSymbol(currentOwner, name.value)
+    else SymbolUtils.termSymbol(currentOwner, name.value)
+  }
 
   private def resolveClass(c: Defn.Class): Unit = {
-    val effOwner = currentOwner
-    val classSym = SymbolUtils.typeSymbol(effOwner, c.name.value)
-
-    if (isInsideMethod) {
-      // Local class → emit as local<N>
-      val localSym = nextLocalSymbol()
-      addLocal(c.name.pos, localSym, c.name.value, isType = true)
-
-      // emit type params as locals (bound in per-tparam scopes below)
-      c.tparams.foreach { tp =>
-        val localTpSym = nextLocalSymbol()
-        addLocal(tp.name.pos, localTpSym, tp.name.value, isType = false)
-      }
-
-      c.ctor.paramss.flatten.foreach(p => p.decltpe.foreach(resolveType))
-
-      // Push owner scope and local scope
-      val oldOwner = currentOwner
-      currentOwner = classSym
-
-      scopeStack.push(OwnerScope(classSym))
-      scopeStack.push(LocalScope(collection.mutable.Map(c.name.value -> localSym)))
-      // Bind type params in local scope
-      c.tparams.zipWithIndex.foreach { (tp, i) =>
-        val tpLocal = locals(locals.length - c.tparams.length + i).symbol
-        scopeStack.push(LocalScope(collection.mutable.Map(tp.name.value -> tpLocal)))
-      }
-      resolveTypeTpeOpt(c.templ.inits)
-      resolveStats(c.templ.stats)
-      // Pop type-param scopes + local scope + owner scope
-      (0 until c.tparams.length + 2).foreach(_ => scopeStack.pop())
-
-      currentOwner = oldOwner
-    } else {
-      // Global class
-      c.ctor.paramss.flatten.foreach(p => p.decltpe.foreach(resolveType))
-
-      withTparamScopes(c.tparams) {
-        withOwner(classSym, c.name.value) {
-          resolveTypeTpeOpt(c.templ.inits)
-          resolveStats(c.templ.stats)
-        }
-      }
-    }
+    val sym = ownerOf(c.name, isType = true)
+    resolveMods(c.mods)
+    withTparams(c.tparams) { resolveTemplate(sym, c.templ, c.ctor.paramss) }
   }
-
-  // ── trait ────────────────────────────────────────────────────
 
   private def resolveTrait(t: Defn.Trait): Unit = {
-    val effOwner = currentOwner
-    val traitSym = SymbolUtils.typeSymbol(effOwner, t.name.value)
-    // NOTE: local traits inside methods are not yet emitted as local<N> — v1 limitation
-    withTparamScopes(t.tparams) {
-      withOwner(traitSym, t.name.value) {
-        resolveTypeTpeOpt(t.templ.inits)
-        resolveStats(t.templ.stats)
-      }
-    }
+    val sym = ownerOf(t.name, isType = true)
+    resolveMods(t.mods)
+    withTparams(t.tparams) { resolveTemplate(sym, t.templ, t.ctor.paramss) }
   }
 
-  // ── object ───────────────────────────────────────────────────
-
-  private def resolveObjectDef(o: Defn.Object): Unit = {
-    val effOwner = currentOwner
-    val objSym = SymbolUtils.termSymbol(effOwner, o.name.value)
-
-    if (isInsideMethod) {
-      val localSym = nextLocalSymbol()
-      addLocal(o.name.pos, localSym, o.name.value, isType = false)
-
-      val oldOwner = currentOwner
-      currentOwner = objSym
-
-      // hand-rolled: withOwner would bind the GLOBAL objSym; locals must bind the local<N> symbol
-      scopeStack.push(OwnerScope(objSym))
-      scopeStack.push(LocalScope(collection.mutable.Map(o.name.value -> localSym)))
-      resolveTypeTpeOpt(o.templ.inits)
-      resolveStats(o.templ.stats)
-      scopeStack.pop()
-      scopeStack.pop()
-
-      currentOwner = oldOwner
-    } else {
-
-      withOwner(objSym, o.name.value) {
-        resolveTypeTpeOpt(o.templ.inits)
-        resolveStats(o.templ.stats)
-      }
-    }
+  private def resolveObject(o: Defn.Object): Unit = {
+    val sym = ownerOf(o.name, isType = false)
+    resolveMods(o.mods)
+    resolveTemplate(sym, o.templ)
   }
-
-  // ── enum ─────────────────────────────────────────────────────
 
   private def resolveEnum(e: Defn.Enum): Unit = {
-    val effOwner = currentOwner
-    val typeSym = SymbolUtils.typeSymbol(effOwner, e.name.value)
-    val termSym = SymbolUtils.termSymbol(effOwner, e.name.value)
-
-    // NOTE: local enums inside methods are not yet emitted as local<N> — v1 limitation
-    withOwner(termSym, e.name.value) {
-      resolveTypeTpeOpt(e.templ.inits)
-      resolveStats(e.templ.stats)
-    }
+    val sym = ownerOf(e.name, isType = true)
+    resolveMods(e.mods)
+    // cases live in the companion and are visible unqualified in the body
+    val companion = SymbolUtils.termSymbol(currentOwner, e.name.value)
+    withTparams(e.tparams) { resolveTemplate(sym, e.templ, e.ctor.paramss, extraOwners = List(companion)) }
   }
 
-  // ── def ──────────────────────────────────────────────────────
-
-  private def resolveDef(d: Defn.Def): Unit = {
-    val effOwner = effectiveOwner
-    val methodSym = SymbolUtils.methodSymbol(effOwner, d.name.value, 0) // overload index 0 — v1 heuristic
-
-    if (isInsideMethod) {
-      // Local def → record as local<N>
-      val localSym = nextLocalSymbol()
-      addLocal(d.name.pos, localSym, d.name.value, isType = false)
-    }
-
-    withTparamScopes(d.tparams) {
-      d.paramss.flatten.foreach(p => p.decltpe.foreach(resolveType))
-      d.paramss.flatten.foreach(p => recordTypeCandidates(p.name.value, p.decltpe))
-      d.decltpe.foreach(resolveType)
-
-      val paramBindings = d.paramss.flatten.map { p => p.name.value -> SymbolUtils.parameterSymbol(methodSym, p.name.value) }
-      scopeStack.push(LocalScope(collection.mutable.Map.from(paramBindings)))
-      methodDepth += 1
-      resolveTerm(d.body, inCallContext = false)
-      methodDepth -= 1
-      scopeStack.pop()
-    }
-  }
-
-  private def resolveDeclDef(dd: Decl.Def): Unit = {
-    val effOwner = effectiveOwner
-    val methodSym = SymbolUtils.methodSymbol(effOwner, dd.name.value, 0)
-    withTparamScopes(dd.tparams) {
-      dd.paramss.flatten.foreach(p => p.decltpe.foreach(resolveType))
-      dd.paramss.flatten.foreach(p => recordTypeCandidates(p.name.value, p.decltpe))
-      resolveType(dd.decltpe)
-    }
-  }
-
-  // ── val ──────────────────────────────────────────────────────
-
-  private def resolveVal(v: Defn.Val): Unit = {
-    v.decltpe.foreach(resolveType)
-    // record the declared type's candidate symbols for member calls on the val
-    v.decltpe.foreach(_ => v.pats.foreach {
-      case pv: Pat.Var => recordTypeCandidates(pv.name.value, v.decltpe)
-      case _ => ()
-    })
-    if (isInsideMethod) {
-      v.pats.foreach {
-        case pv: Pat.Var =>
-          val localSym = nextLocalSymbol()
-          addLocal(pv.name.pos, localSym, pv.name.value, isType = false)
-          // Add binding to block-level LocalScope (no push/pop)
-          scopeStack.addLocalBinding(pv.name.value, localSym)
-        case _ => ()
-      }
-      // Recurse rhs in value context
-      resolveTerm(v.rhs, inCallContext = false)
-    } else {
-      resolveTerm(v.rhs, inCallContext = false)
-    }
-  }
-
-  private def resolveDeclVal(dv: Decl.Val): Unit = {
-    resolveType(dv.decltpe)
-  }
-
-  // ── var ──────────────────────────────────────────────────────
-
-  private def resolveVar(vr: Defn.Var): Unit = {
-    vr.decltpe.foreach(resolveType)
-    vr.decltpe.foreach(_ => vr.pats.foreach {
-      case pv: Pat.Var => recordTypeCandidates(pv.name.value, vr.decltpe)
-      case _ => ()
-    })
-    if (isInsideMethod) {
-      vr.pats.foreach {
-        case pv: Pat.Var =>
-          val localSym = nextLocalSymbol()
-          addLocal(pv.name.pos, localSym, pv.name.value, isType = false)
-          scopeStack.addLocalBinding(pv.name.value, localSym)
-        case _ => ()
-      }
-      vr.rhs match {
-        case Some(t: Term) => resolveTerm(t, inCallContext = false)
-        case _ => ()
-      }
-    } else {
-      vr.rhs match {
-        case Some(t: Term) => resolveTerm(t, inCallContext = false)
-        case _ => ()
+  private def resolveEnumCase(ec: Defn.EnumCase): Unit = {
+    resolveMods(ec.mods)
+    withTparams(ec.tparams) {
+      ec.ctor.paramss.flatten.foreach(resolveParamRefs)
+      ec.inits.foreach { init =>
+        resolveType(init.tpe)
+        init.argClauses.foreach(_.values.foreach(resolveTree))
       }
     }
   }
 
-  private def resolveDeclVar(dvr: Decl.Var): Unit = {
-    resolveType(dvr.decltpe)
+  // ── methods ──────────────────────────────────────────────────
+
+  /** `outer`: params of an enclosing extension clause, indexed under the method. */
+  private def resolveMethod(
+      name: Name, mods: List[Mod], tparams: List[Type.Param], paramss: List[List[Term.Param]],
+      decltpe: Option[Type], body: Option[Term], outer: List[Term.Param] = Nil
+  ): Unit = {
+    val methodSym =
+      if (isLocalContext) bindLocal(name.value, name.pos) else methodSymbolAt(name)
+    val paramOwner = Option.when(!isLocalContext)(methodSym)
+    resolveMods(mods)
+    withTparams(tparams) {
+      scopeStack.push(newLocalScope())
+      bindParams(outer, paramOwner)
+      resolveParams(paramss, paramOwner)
+      decltpe.foreach(resolveType)
+      typesOf(methodSym) = decltpe.toList.flatMap(typeSymbols)
+      body.foreach(b => inLocalContext(resolveTerm(b, inCallContext = false)))
+    }
   }
 
-  // ── given ────────────────────────────────────────────────────
+  /** Resolve types/defaults of params and bind their names: as `<method>(p)` for
+    * global methods, as locals otherwise. */
+  private def resolveParams(paramss: List[List[Term.Param]], methodSym: Option[String]): Unit =
+    paramss.foreach { clause =>
+      bindParams(clause, methodSym)
+      clause.foreach(resolveParamRefs)
+    }
+
+  private def bindParams(params: List[Term.Param], methodSym: Option[String]): Unit =
+    params.filter(_.name.value.nonEmpty).foreach { p =>
+      val sym = methodSym match {
+        case Some(m) =>
+          val s = SymbolUtils.parameterSymbol(m, p.name.value)
+          scopeStack.addLocalBinding(p.name.value, s)
+          s
+        case None => bindLocal(p.name.value, p.name.pos)
+      }
+      typesOf(sym) = paramTypes(p)
+    }
+
+  private def resolveParamRefs(p: Term.Param): Unit = {
+    resolveMods(p.mods)
+    p.decltpe.foreach(resolveType)
+    p.default.foreach(d => inLocalContext(resolveTerm(d, inCallContext = false)))
+  }
+
+  private def paramTypes(p: Term.Param): List[String] = p.decltpe.toList.flatMap(typeSymbols)
+
+  private def resolveSecondaryCtor(c: Ctor.Secondary): Unit = {
+    resolveMods(c.mods)
+    val at = (c.name.pos.startLine, c.name.pos.startColumn)
+    val ctorSym = methodsByPosition.getOrElse(at, Nil).headOption
+      .getOrElse(SymbolUtils.constructorSymbol(currentOwner, 1))
+    scoped {
+      scopeStack.push(newLocalScope())
+      resolveParams(c.paramss, Some(ctorSym))
+      inLocalContext(c.body.children.foreach(resolveTree))
+    }
+  }
+
+  /** Annotations (`@tailrec`, `@JsonKey("x")`). */
+  private def resolveMods(mods: List[Mod]): Unit =
+    mods.foreach {
+      case Mod.Annot(init) => resolveInit(init)
+      case _               => ()
+    }
+
+  // ── vals and vars ────────────────────────────────────────────
+
+  private def resolveValue(mods: List[Mod], pats: List[Pat], decltpe: Option[Type], rhs: Option[Term], isVar: Boolean = false): Unit = {
+    resolveMods(mods)
+    decltpe.foreach(resolveType)
+    pats match {
+      case List(pv: Pat.Var) =>
+        val sym =
+          if (isLocalContext) bindLocal(pv.name.value, pv.name.pos)
+          else ExtractorShared.fieldSymbol(topLevelOwner, pv.name.value, isVar)
+        typesOf(sym) = valueTypes(decltpe, rhs)
+      case _ =>
+        // global pattern vars are in the table already; only refs matter there
+        pats.foreach(p => if (isLocalContext) resolvePat(p) else scoped { resolvePatRefs(p) })
+    }
+    rhs.foreach(r => inLocalContext(resolveTerm(r, inCallContext = false)))
+  }
+
+  private def valueTypes(decltpe: Option[Type], rhs: Option[Term]): List[String] =
+    decltpe match {
+      case Some(t) => typeSymbols(t)
+      case None    => rhs.toList.flatMap(ownersOf).filterNot(_.endsWith("/"))
+    }
+
+  /** Record member types before resolving bodies: members may be used above
+    * their definition. */
+  private def recordMemberTypes(stats: List[Stat]): Unit =
+    stats.foreach {
+      case d: Defn.Def => d.decltpe.foreach(t => typesOf(methodSymbolAt(d.name)) = typeSymbols(t))
+      case d: Decl.Def => typesOf(methodSymbolAt(d.name)) = typeSymbols(d.decltpe)
+      case v: Defn.Val => recordValueType(v.pats, v.decltpe, Some(v.rhs))
+      case v: Defn.Var => recordValueType(v.pats, v.decltpe, Some(v.body), isVar = true)
+      case v: Decl.Val => recordValueType(v.pats, Some(v.decltpe), None)
+      case v: Decl.Var => recordValueType(v.pats, Some(v.decltpe), None, isVar = true)
+      case _           => ()
+    }
+
+  private def recordValueType(pats: List[Pat], decltpe: Option[Type], rhs: Option[Term], isVar: Boolean = false): Unit = pats match {
+    case List(pv: Pat.Var) =>
+      typesOf(ExtractorShared.fieldSymbol(topLevelOwner, pv.name.value, isVar)) = valueTypes(decltpe, rhs)
+    case _ => ()
+  }
+
+  // ── givens and extensions ────────────────────────────────────
 
   private def resolveGiven(g: Defn.Given): Unit = {
+    resolveMods(g.mods)
+    def body(owner: String): Unit = withTparams(g.paramClauseGroups.flatMap(_.tparamClause.values)) {
+      scopeStack.push(newLocalScope())
+      resolveParams(g.paramClauseGroups.flatMap(_.paramClauses.map(_.values)), None)
+      resolveTemplate(owner, g.templ)
+    }
     if (g.name.value.nonEmpty) {
-      val effOwner = effectiveOwner
-      val sym = SymbolUtils.termSymbol(effOwner, g.name.value)
+      val sym = SymbolUtils.termSymbol(topLevelOwner, g.name.value)
+      if (isLocalContext) bindLocal(g.name.value, g.name.pos)
+      body(sym)
+    } else inLocalContext(body(SymbolUtils.termSymbol(currentOwner, "given"))) // no symbol: members are not indexed
+  }
 
-      val oldOwner = currentOwner
-      currentOwner = sym
-      // no withOwner here: must NOT add a self-name LocalScope (would shadow inside the given body)
-      scopeStack.push(OwnerScope(sym))
-      resolveTypeTpeOpt(g.templ.inits)
-      resolveStats(g.templ.stats)
-      scopeStack.pop()
-      currentOwner = oldOwner
+  private def resolveGivenAlias(g: Defn.GivenAlias): Unit = {
+    resolveMods(g.mods)
+    val sym =
+      if (g.name.value.isEmpty) None
+      else if (isLocalContext) Some(bindLocal(g.name.value, g.name.pos))
+      else Some(SymbolUtils.termSymbol(topLevelOwner, g.name.value))
+    sym.foreach(s => typesOf(s) = typeSymbols(g.decltpe))
+    withTparams(g.paramClauseGroups.flatMap(_.tparamClause.values)) {
+      scopeStack.push(newLocalScope())
+      resolveParams(g.paramClauseGroups.flatMap(_.paramClauses.map(_.values)), None)
+      resolveType(g.decltpe)
+      inLocalContext(resolveTerm(g.body, inCallContext = false))
     }
   }
 
-  // ── extension group ──────────────────────────────────────────
-
-  private def resolveExtensionGroup(eg: Defn.ExtensionGroup): Unit = {
-    // Extension params are bound as locals for the method bodies
-    methodDepth += 1
-    eg.body match {
-      case b: Term.Block =>
-        b.stats.foreach {
-          case d: Defn.Def =>
-            // Push extension params into scope
-            scopeStack.push(LocalScope(collection.mutable.Map.empty[String, String]))
-            methodDepth += 1
-            resolveTerm(d.body, inCallContext = false)
-            methodDepth -= 1
-            scopeStack.pop()
-          case s => resolveStat(s)
-        }
-      case d: Defn.Def =>
-        scopeStack.push(LocalScope(collection.mutable.Map.empty[String, String]))
-        resolveTerm(d.body, inCallContext = false)
-        scopeStack.pop()
-      case s: Stat => resolveStat(s)
+  private def resolveExtensionGroup(eg: Defn.ExtensionGroup): Unit =
+    withTparams(eg.tparams) {
+      val params = eg.paramss.flatten
+      params.foreach(resolveParamRefs)
+      val stats = eg.body match {
+        case b: Term.Block => b.stats
+        case s             => List(s)
+      }
+      stats.foreach {
+        case d: Defn.Def =>
+          resolveMethod(d.name, d.mods, d.tparams, d.paramss, d.decltpe, Some(d.body), outer = params)
+        case s => resolveTree(s)
+      }
     }
-    methodDepth -= 1
+
+  // ── patterns ─────────────────────────────────────────────────
+
+  private def resolvePat(pat: Tree): Unit = pat match {
+    case pv: Pat.Var => bindLocal(pv.name.value, pv.name.pos)
+    case Pat.Typed(lhs, tpe) =>
+      resolveType(tpe)
+      lhs match {
+        case pv: Pat.Var => typesOf(bindLocal(pv.name.value, pv.name.pos)) = typeSymbols(tpe)
+        case other       => resolvePat(other)
+      }
+    case p: Pat.Extract =>
+      resolveTerm(p.fun, inCallContext = false)
+      p.argClause.values.foreach(resolvePat)
+    case p: Pat.ExtractInfix =>
+      resolvePat(p.lhs)
+      lookup(p.op.value, isType = false, inCallContext = false).foreach(emitRef(p.op.pos, _))
+      p.argClause.values.foreach(resolvePat)
+    case p: Pat.Interpolate => p.args.foreach(resolvePat)
+    case t: Term            => resolveTerm(t, inCallContext = false)
+    case t: Type            => resolveType(t)
+    case other              => other.children.foreach(resolvePat)
   }
 
-  // ── import ───────────────────────────────────────────────────
+  /** Refs of a pattern whose variables are global members. */
+  private def resolvePatRefs(pat: Tree): Unit = pat match {
+    case _: Pat.Var     => ()
+    case t: Term        => resolveTerm(t, inCallContext = false)
+    case t: Type        => resolveType(t)
+    case other          => other.children.foreach(resolvePatRefs)
+  }
 
-  private def resolveImport(imp: Import): Unit = {
-    val emitRefFn: (Tree, String) => Unit = (tree, sym) => {
-      val resolved = if (sym.isEmpty) {
-        // Try to resolve the tree as a term name
-        tree match {
-          case t: Term.Name =>
-            lookup(t.value, isType = false, inCallContext = false).getOrElse("")
-          case _ => ""
-        }
-      } else sym
-      if (resolved.nonEmpty) emitRef(tree.pos, resolved)
-      else emitRefUnresolved(tree.pos)
-    }
-
-    val importScopes = ImportScope.parse(imp, scopeStack, emitRefFn)
-    importScopes.foreach(scopeStack.push)
-    // Note: import scopes are NOT popped — they remain in scope for the enclosing block
+  private def resolveCase(c: Case): Unit = inLocalContext {
+    resolvePat(c.pat)
+    c.cond.foreach(resolveTree)
+    resolveTree(c.body)
   }
 
   // ── term resolution ──────────────────────────────────────────
 
-  private def resolveTerm(tree: Term, inCallContext: Boolean): Unit = {
-    tree match {
-      case t @ Term.Name(n) =>
-        lookup(n, isType = false, inCallContext = inCallContext) match {
-          case Some(sym) => emitRef(t.pos, sym)
-          case None      => emitCandidatesOrUnresolved(t.pos, n, isType = false)
-        }
+  private def resolveTerm(tree: Term, inCallContext: Boolean): Unit = tree match {
+    case t: Term.Name =>
+      lookup(t.value, isType = false, inCallContext).orElse(constructedClass(t.value, inCallContext)) match {
+        case Some(sym) => emitRef(t.pos, sym)
+        case None      => emitCandidatesOrUnresolved(t.pos, t.value, isType = false)
+      }
 
-      case Term.Select(qual, name) =>
-        resolveTermSelect(qual, name, inCallContext)
+    case Term.Select(qual, name) =>
+      resolveTerm(qual, inCallContext = false)
+      emitMember(name, ownersOf(qual), inCallContext)
 
-      case Term.Apply(fun, args) =>
-        resolveTermApply(fun, args)
+    case a: Term.Apply => resolveApply(a.fun, a.argClause.values)
 
-      case Term.ApplyType(fun, targs) =>
-        resolveTerm(fun, inCallContext = true)
-        targs.foreach(resolveType)
+    case a: Term.ApplyType =>
+      resolveTerm(a.fun, inCallContext = true)
+      a.targClause.values.foreach(resolveType)
 
-      case Term.ApplyInfix(lhs, op, targs, args) =>
-        // Explicitly SKIP the infix `op` operand in v1
-        resolveTerm(lhs, inCallContext = false)
-        args.foreach(a => resolveTerm(a, inCallContext = false))
+    case a: Term.ApplyInfix =>
+      resolveTerm(a.lhs, inCallContext = false)
+      // only when known: most operators need the operand's inferred type
+      memberOf(ownersOf(a.lhs), a.op.value, inCallContext = true).foreach(emitRef(a.op.pos, _))
+      a.targClause.values.foreach(resolveType)
+      a.argClause.values.foreach(resolveTree)
 
-      case Term.New(init) =>
-        resolveInit(init)
+    case Term.New(init) => resolveInit(init)
 
-      case Term.NewAnonymous(_) =>
-        // Skip anonymous class
-        ()
+    case Term.NewAnonymous(templ) =>
+      inLocalContext(resolveTemplate(SymbolUtils.typeSymbol(currentOwner, "$anon"), templ))
 
-      case block: Term.Block =>
-        resolveBlock(block)
-
-      case param: Term.Param =>
-        // Lambda param — resolve type annotation and default
-        param.decltpe.foreach(resolveType)
-        recordTypeCandidates(param.name.value, param.decltpe)
-        param.default.foreach(d => resolveTerm(d, inCallContext = false))
-
-      case Term.ApplyUsing(fun, args) =>
-        resolveTerm(fun, inCallContext = true)
-        args.foreach(a => resolveTerm(a, inCallContext = false))
-
-      case _ => ()
+    case b: Term.Block => inLocalContext {
+      hoist(b.stats)
+      b.stats.foreach(resolveTree)
     }
+
+    case f: Term.FunctionTerm => inLocalContext {
+      resolveParams(List(f.paramClause.values), None)
+      resolveTerm(f.body, inCallContext = false)
+    }
+
+    // enumerators bind names for everything after them
+    case _: Term.For | _: Term.ForYield => inLocalContext(tree.children.foreach(resolveTree))
+
+    case i: Term.Interpolate =>
+      lookup(i.prefix.value, isType = false, inCallContext = true).foreach(emitRef(i.prefix.pos, _))
+      i.args.foreach(resolveTree)
+
+    case _: Term.This | _: Term.Super | _: Lit => ()
+
+    case other => other.children.foreach(resolveTree)
   }
 
-  // ── term select ──────────────────────────────────────────────
+  /** `Foo(1)` on a class without a companion constructs it (Scala 3). */
+  private def constructedClass(name: String, inCallContext: Boolean): Option[String] =
+    if (inCallContext) scopeStack.lookup(name, isType = true, inCallContext = false).filter(_.endsWith("#")) else None
 
-  private def resolveTermSelect(qual: Term, name: Term.Name, inCallContext: Boolean): Unit = {
-    // Resolve qual to determine the owner key
-    resolveTerm(qual, inCallContext = false)
+  /** Emit the member `name` of the first owner that has it. Owners outside the
+    * workspace can't be checked here: emit plausible members instead, verified at
+    * request time against the file's real classpath. */
+  private def emitMember(name: Name, owners: List[String], inCallContext: Boolean): Unit = {
     val n = name.value
-
-    // Try to resolve as member of resolved qual owner
-    val ownerOpt = resolveTermToOwner(qual)
-    ownerOpt match {
-      case Some(owner) =>
-        scopeStack.resolveMemberOf(owner, n, inCallContext) match {
-          case Some(sym) => emitRef(name.pos, sym)
-          case None =>
-            // member miss: package-path fallback owners (unresolved qual treated
-            // as a package path) and typed locals/params fall through to
-            // candidate owners (`io.flatMap` → IO#flatMap via io's decl type).
-            // Candidates are emitted UNVERIFIED — the resolver's table cannot
-            // see deps; request-time verification + prefix scan resolve the
-            // true keys (`EitherT.leftT` → `cats/data/EitherT.leftT().`).
-            val candOwners =
-              if (owner.endsWith("/")) resolveTermToOwnerCandidates(qual)
-              else typedLocalOwnerCandidates(qual)
-            emitMemberCandidates(name, n, candOwners, inCallContext)
-        }
+    memberOf(owners, n, inCallContext) match {
+      case Some(sym) => emitRef(name.pos, sym)
       case None =>
-        // qual is (plausibly) a dep symbol — emit index-0 member candidates
-        // per qual candidate; request-time prefix scan resolves the true
-        // overload keys (`IO.pure` → `cats/effect/IO.pure(+N).`).
-        emitMemberCandidates(name, n, resolveTermToOwnerCandidates(qual), inCallContext)
+        val cands = owners.flatMap(o => o :: allParents(o)).filter(isUnknownOwner).flatMap { owner =>
+          val term = SymbolUtils.termSymbol(owner, n)
+          if (owner.endsWith("/")) List(term, SymbolUtils.typeSymbol(owner, n))
+          else {
+            val method = SymbolUtils.methodSymbol(owner, n, 0)
+            if (inCallContext) List(method, term) else List(term, method)
+          }
+        }.distinct
+        if (cands.nonEmpty) cands.foreach(sym => emitRef(name.pos, sym))
+        else emitRefUnresolved(name.pos)
     }
   }
 
-  /** Emit index-0 member candidates for `n` under each candidate owner. */
-  private def emitMemberCandidates(name: Term.Name, n: String, owners: List[String], inCallContext: Boolean): Unit = {
-    val cands = owners.flatMap { owner =>
-      val sym = if (inCallContext) SymbolUtils.methodSymbol(owner, n, 0)
-                else SymbolUtils.termSymbol(owner, n)
-      List(sym)
-    }.distinct
-    if (cands.nonEmpty) cands.foreach(sym => emitRef(name.pos, sym))
-    else emitRefUnresolved(name.pos)
-  }
+  private def isUnknownOwner(owner: String): Boolean =
+    if (owner.endsWith("/")) !symbolTable.hasPackage(owner) else isDepType(owner)
 
-  // ── term apply ───────────────────────────────────────────────
+  /** A class/object the workspace does not define. */
+  private def isDepType(sym: String): Boolean =
+    (sym.endsWith("#") || (sym.endsWith(".") && !sym.endsWith(")."))) && symbolTable.get(sym).isEmpty
 
-  private def resolveTermApply(fun: Term, args: List[Term]): Unit = {
-    // Resolve fun in call context
+  /** Member `name` of the first owner (or its known parents) that has it. */
+  private def memberOf(owners: List[String], name: String, inCallContext: Boolean): Option[String] =
+    owners.iterator.flatMap(o => o :: allParents(o)).flatMap { owner =>
+      if (owner.endsWith("/"))
+        scopeStack.resolveMemberOf(owner, name, inCallContext)
+          .orElse(ScopeStack.wrapperMember(owner, name, isType = false, symbolTable))
+          .orElse(scopeStack.resolveMemberOf(owner + "package.", name, inCallContext))
+          .orElse(definedType(owner, name))
+      else scopeStack.resolveMemberOf(owner, name, inCallContext).orElse(definedType(owner, name))
+    }.nextOption()
+
+  /** A Java class used as a term (`Outer.Inner.CONST`). */
+  private def definedType(owner: String, name: String): Option[String] =
+    Option(SymbolUtils.typeSymbol(owner, name)).filter(symbolTable.get(_).isDefined)
+
+  // ── application ──────────────────────────────────────────────
+
+  private def resolveApply(fun: Term, args: List[Tree]): Unit = {
     resolveTerm(fun, inCallContext = true)
+    val callee = calleeSymbol(fun)
 
-    // Resolve the called method symbol ONCE so named args can resolve to params
-    val methodSymOpt: Option[String] = resolveMethodSymbolForApply(fun)
-
-    // Synthetic apply rule
-    fun match {
-      case Term.Name(n) =>
-        val funSym = lookup(n, isType = false, inCallContext = true)
-        funSym.foreach { sym =>
-          if (sym.endsWith(".") && isObjectSymbol(sym)) {
-            // Use sym directly as owner (e.g. "pkg/Foo." → owner for apply is "pkg/Foo.")
-            val applySym = SymbolUtils.methodSymbol(sym, "apply", 0)
-            if (symbolTable.get(applySym).isDefined) {
-              emitRef(fun.pos, applySym) // synthetic apply at same range
-            }
-          }
-        }
-
-      case Term.Select(qual, name) =>
-        val ownerOpt = resolveTermToOwner(qual)
-        ownerOpt.foreach { owner =>
-          val n = name.value
-          // Check if qual resolves to an object with apply
-          if (isObjectOfOwner(owner, n)) {
-            val applySym = SymbolUtils.methodSymbol(SymbolUtils.termSymbol(owner, n), "apply", 0)
-            if (symbolTable.get(applySym).isDefined) {
-              emitRef(fun.pos, applySym) // synthetic apply at same range
-            }
-          }
-        }
-
-      case _ => ()
+    // `Foo(x)` on an object also refers to `Foo.apply`
+    val applySym = callee.filter(isObjectSymbol).flatMap(ScopeStack.findMethodOverload(_, "apply", symbolTable))
+    applySym.foreach { sym =>
+      val at = fun match {
+        case Term.Select(_, name) => name
+        case other                => other
+      }
+      emitRef(at.pos, sym)
     }
 
-    // Recurse args in value context; named args (`a = expr`) also emit a ref
-    // to the method's parameter symbol when the method was resolved.
+    // named args (`a = expr`) refer to the called method's params
     args.foreach {
       case Term.Assign(name: Term.Name, value) =>
-        methodSymOpt.foreach { ms =>
+        applySym.orElse(callee).foreach { ms =>
           val paramSym = SymbolUtils.parameterSymbol(ms, name.value)
-          if (symbolTable.get(paramSym).isDefined)
-            emitRef(name.pos, paramSym)
+          if (symbolTable.get(paramSym).isDefined) emitRef(name.pos, paramSym)
         }
-        resolveTerm(value, inCallContext = false)
-      case other =>
-        resolveTerm(other, inCallContext = false)
+        resolveTree(value)
+      case other => resolveTree(other)
     }
   }
 
-  // ── block ────────────────────────────────────────────────────
+  /** Workspace symbol of what an application calls: a method or an object. */
+  private def calleeSymbol(fun: Term): Option[String] = fun match {
+    case Term.Name(n)            => lookup(n, isType = false, inCallContext = true).orElse(constructedClass(n, inCallContext = true))
+    case Term.Select(qual, name) => memberOf(ownersOf(qual), name.value, inCallContext = true)
+    case a: Term.ApplyType       => calleeSymbol(a.fun)
+    case a: Term.Apply           => calleeSymbol(a.fun) // curried
+    case _                       => None
+  }
 
-  private def resolveBlock(block: Term.Block): Unit = {
-    scopeStack.push(LocalScope(collection.mutable.Map.empty[String, String]))
-    resolveStats(block.stats)
-    scopeStack.pop()
+  private def isObjectSymbol(sym: String): Boolean =
+    sym.endsWith(".") && !sym.endsWith(").")
+
+  // ── owners: where the members of a term live ─────────────────
+
+  /** Plausible owner symbols for members of `term`, best first. */
+  private def ownersOf(term: Term): List[String] = term match {
+    case Term.Name(n) =>
+      scopeStack.lookup(n, isType = false, inCallContext = false)
+        .orElse(if (scopeStack.isImportedFromDep(n, isType = false)) None else PredefSymbols.rawLookup(n))
+        .orElse(scopeStack.probeEmptyPackage(n, isType = false)) match {
+        case Some(sym) => valueOwners(sym)
+        case None =>
+          val cands = scopeStack.lookupCandidates(n, isType = false) ++
+            scopeStack.lookupCandidates(n, isType = true).filter(_.endsWith("#"))
+          // a real package beats what a wildcard import might bring in
+          workspacePackage(n).map(List(_)).getOrElse {
+            if (cands.nonEmpty) cands.distinct else packageNamed(n).toList
+          }
+      }
+
+    case Term.Select(qual, name) =>
+      val owners = ownersOf(qual)
+      val n = name.value
+      memberOf(owners, n, inCallContext = false) match {
+        case Some(sym) => valueOwners(sym)
+        case None =>
+          owners.filter(isPackageOrObject).flatMap { owner =>
+            if (owner.endsWith("/")) List(s"$owner${SymbolUtils.escapedName(n)}/", SymbolUtils.termSymbol(owner, n), SymbolUtils.typeSymbol(owner, n))
+            else List(SymbolUtils.termSymbol(owner, n))
+          }.distinct
+      }
+
+    case a: Term.Apply     => resultOwners(a.fun)
+    case a: Term.ApplyType => resultOwners(a.fun)
+    case Term.New(init)    => typeSymbols(init.tpe)
+    case Term.Ascribe(_, tpe) => typeSymbols(tpe)
+    case _: Lit.String | _: Term.Interpolate => List("java/lang/String#")
+    case t: Term.This =>
+      templateOwners.find(o => t.qual.value.isEmpty || SymbolUtils.shortNameOf(o) == t.qual.value).toList
+    case _: Term.Super => templateOwners.headOption.toList.flatMap(allParents)
+    case _ => Nil
+  }
+
+  private def isPackageOrObject(owner: String): Boolean =
+    owner.endsWith("/") || isObjectSymbol(owner)
+
+  /** A lower-case unknown qualifier may start a fully qualified name
+    * (`cats.effect.IO`), relative to an enclosing package if one matches. */
+  private def packageNamed(name: String): Option[String] =
+    workspacePackage(name).orElse {
+      Option.when(name.headOption.exists(_.isLower))(SymbolUtils.packageOwner(List(name)))
+    }
+
+  private def workspacePackage(name: String): Option[String] = {
+    val pkg = SymbolUtils.packageOwner(List(name))
+    (scopeStack.enclosingPackages.map(_ + pkg) :+ pkg).find(symbolTable.hasPackage)
+  }
+
+  /** The type of a val/param/method when written down, else the symbol itself
+    * (objects). A value of unknown type has no usable owner. */
+  private def valueOwners(sym: String): List[String] =
+    typesOf.get(sym) match {
+      case Some(types) if types.nonEmpty => types
+      case _ => List(sym)
+    }
+
+  /** Owners for the result of calling `fun`. */
+  private def resultOwners(fun: Term): List[String] = calleeSymbol(fun) match {
+    case Some(sym) if isObjectSymbol(sym) =>
+      // `Foo(x)` on a companion: assume it builds a Foo
+      val tpe = sym.stripSuffix(".") + "#"
+      typesOf.get(sym).filter(_.nonEmpty).getOrElse(List(tpe).filter(symbolTable.get(_).isDefined))
+    case Some(sym) if sym.endsWith("#") => List(sym)
+    case Some(sym) => typesOf.getOrElse(sym, Nil)
+    case None =>
+      val name = fun match {
+        case Term.Name(n)         => n
+        case Term.Select(_, name) => name.value
+        case _                    => ""
+      }
+      if (name.headOption.exists(_.isUpper)) ownersOf(fun).filter(isObjectSymbol).map(_.stripSuffix(".") + "#").distinct
+      else Nil
   }
 
   // ── type resolution ──────────────────────────────────────────
 
-  /** Resolve a `Type.Param` (type parameter definition): emit a local for the
-    * name, push a LocalScope binding `name -> local<N>`, and resolve context
-    * bounds so gotodef on a bound type (e.g. `cats.Monad`) works.
-    * Callers pop the pushed scopes via `withTparamScopes` (one pop per
-    * non-wildcard type param). */
-  private def resolveTparam(tp: Type.Param): Unit = {
-    val pn = tp.name.value
-    if (pn.nonEmpty) {
-      val localSym = nextLocalSymbol()
-      addLocal(tp.name.pos, localSym, pn, isType = false)
-      scopeStack.push(LocalScope(collection.mutable.Map(pn -> localSym)))
-    }
-    // Resolve context bounds (e.g. `[F: cats.Monad]` → emits ref to cats/Monad#)
-    tp.cbounds.foreach(resolveType)
-    // record the bound's candidate TYPE symbols so `fa: F[Int]` member calls
-    // can reach the bound's members (`fa.map` → cats/Monad#map)
-    val boundCands = tp.cbounds.flatMap(b => typeCandidatesOf(Some(b))).distinct
-    if (boundCands.nonEmpty) tparamBounds(tp.name.value) = boundCands
+  private def resolveType(tpe: Type): Unit = tpe match {
+    case t: Type.Name =>
+      lookup(t.value, isType = true, inCallContext = false) match {
+        case Some(sym) => emitRef(t.pos, sym)
+        case None      => emitCandidatesOrUnresolved(t.pos, t.value, isType = true)
+      }
+
+    case Type.Select(qual, name) =>
+      resolveTerm(qual, inCallContext = false)
+      emitTypeMember(name, ownersOf(qual))
+
+    case Type.Project(qual, name) =>
+      resolveType(qual)
+      emitTypeMember(name, typeSymbols(qual))
+
+    case Type.Singleton(ref) => resolveTerm(ref, inCallContext = false)
+
+    // scoped type params
+    case t: Type.Lambda       => withTparams(t.tparamClause.values)(resolveType(t.tpe))
+    case t: Type.PolyFunction => withTparams(t.tparamClause.values)(resolveType(t.tpe))
+
+    case t: Type.TypedParam => resolveType(t.typ)
+    case _: Type.Var        => ()
+
+    case other => other.children.foreach(resolveTree)
   }
 
-  private def resolveType(tpe: Type): Unit = {
-    tpe match {
-      case t @ Type.Name(n) =>
-        lookup(n, isType = true, inCallContext = false) match {
-          case Some(sym) => emitRef(t.pos, sym)
-          case None      => emitCandidatesOrUnresolved(t.pos, n, isType = true)
-        }
+  private def emitTypeMember(name: Type.Name, owners: List[String]): Unit = {
+    val syms = typeMembers(owners, name.value)
+    if (syms.nonEmpty) syms.foreach(emitRef(name.pos, _))
+    else emitRefUnresolved(name.pos)
+  }
 
-      case Type.Select(qual, name) =>
-        // qual is Term.Ref — resolve it to an owner prefix
-        resolveImportPrefixRef(qual)
-        val ownerOpt = resolveImportRefToOwner(qual)
-        val n = name.value
-        ownerOpt match {
-          case Some(owner) =>
-            val typeSym = SymbolUtils.typeSymbol(owner, n)
-            if (symbolTable.get(typeSym).isDefined) {
-              emitRef(name.pos, typeSym)
-            } else if (owner.endsWith("/")) {
-              // package-prefixed dep type (`extends cats.effect.IO`) — emit
-              // both plausible shapes; request-time verification picks the
-              // one the dep jar defines
-              List(typeSym, SymbolUtils.termSymbol(owner, n)).foreach(sym => emitRef(name.pos, sym))
-            } else {
-              emitRefUnresolved(name.pos)
-            }
-          case None =>
-            emitRefUnresolved(name.pos)
-        }
-
-      case Type.Apply(t, args) =>
-        resolveType(t)
-        args.foreach(resolveType)
-
-      case Type.ByName(t) =>
-        resolveType(t)
-
-      case Type.Repeated(t) =>
-        resolveType(t)
-
-      case _ => ()
+  /** The type `name` of the first owner that has it, else plausible dep symbols. */
+  private def typeMembers(owners: List[String], name: String): List[String] = {
+    val all = owners.flatMap(o => o :: allParents(o))
+    val known = all.iterator.flatMap { owner =>
+      definedType(owner, name)
+        .orElse(if (owner.endsWith("/")) ScopeStack.wrapperMember(owner, name, isType = true, symbolTable) else None)
+        .orElse(if (owner.endsWith("/")) definedType(owner + "package.", name) else None)
+    }.nextOption()
+    known match {
+      case Some(sym) => List(sym)
+      case None =>
+        all.filter(isUnknownOwner).flatMap { owner =>
+          List(SymbolUtils.typeSymbol(owner, name), SymbolUtils.termSymbol(owner, name))
+        }.distinct
     }
   }
 
-  // ── type tpe opts (extends / with clauses) ───────────────────
-
-  private def resolveTypeTpeOpt(inits: List[Init]): Unit = {
-    inits.foreach { init =>
-      resolveType(init.tpe)
-      // Recurse args as values (argss: List[List[Term]])
-      init.argss.foreach(_.foreach(a => resolveTerm(a, inCallContext = false)))
-    }
+  /** Plausible symbols of a written type — owners of its members. */
+  private def typeSymbols(tpe: Type): List[String] = tpe match {
+    case Type.Name(n) =>
+      lookup(n, isType = true, inCallContext = false) match {
+        case Some(sym) if SymbolUtils.isLocalSymbol(sym) => typesOf.getOrElse(sym, Nil)
+        case Some(sym) => List(sym)
+        case None      => scopeStack.lookupCandidates(n, isType = true)
+      }
+    case Type.Select(qual, name)  => typeMembers(ownersOf(qual), name.value)
+    case Type.Project(qual, name) => typeMembers(typeSymbols(qual), name.value)
+    case t: Type.Apply            => typeSymbols(t.tpe)
+    case t: Type.Annotate         => typeSymbols(t.tpe)
+    case t: Type.ByName           => typeSymbols(t.tpe)
+    case t: Type.Refine           => t.tpe.toList.flatMap(typeSymbols)
+    case Type.With(a, b)          => typeSymbols(a) ++ typeSymbols(b)
+    case Type.And(a, b)           => typeSymbols(a) ++ typeSymbols(b)
+    case t: Type.ApplyInfix if t.op.value == "&" => typeSymbols(t.lhs) ++ typeSymbols(t.rhs)
+    case Type.Singleton(ref)      => ownersOf(ref)
+    case _: Type.Repeated         => List("scala/collection/immutable/Seq#")
+    case _                        => Nil
   }
 
-  // ── init (constructor calls in new / extends) ─────────────────
+  // ── constructor calls (`new Foo(...)`, annotations) ──────────
 
   private def resolveInit(init: Init): Unit = {
-    // Emit type ref for the class
     resolveType(init.tpe)
-
-    // For `new C(...)`, emit constructor ref — resolve via scope
-    init.tpe match {
-      case Type.Name(n) =>
-        lookup(n, isType = true, inCallContext = false) match {
-          case Some(typeSym) if typeSym.endsWith("#") =>
-            val ctorSym = SymbolUtils.constructorSymbol(typeSym, 0)
-            emitRef(init.tpe.pos, ctorSym)
-          case _ => ()
-        }
-      case _ => ()
+    val namePos = init.tpe match {
+      case t: Type.Apply => t.tpe.pos
+      case t: Type.Select => t.name.pos
+      case t => t.pos
     }
-
-    // Recurse args as values (argss: List[List[Term]])
-    init.argss.foreach(_.foreach(a => resolveTerm(a, inCallContext = false)))
-  }
-
-  // ── helpers ──────────────────────────────────────────────────
-
-  /** Resolve the called method symbol of an apply `fun`, for named-arg param lookup.
-    * Mirrors the lookup path used by `resolveTerm`/`resolveTermSelect` but only returns
-    * a method symbol (ending with `(...).`). Returns None if `fun` is not a method call
-    * or the symbol is not in the SymbolTable.
-    */
-  private def resolveMethodSymbolForApply(fun: Term): Option[String] = fun match {
-    case Term.Select(qual, name) =>
-      resolveTermToOwner(qual).flatMap { owner =>
-        scopeStack.resolveMemberOf(owner, name.value, inCallContext = true)
-      }
-    case Term.Name(n) =>
-      lookup(n, isType = false, inCallContext = true)
-    case _ => None
-  }
-
-  // ── term resolution helpers ───────────────────────────────────
-
-  /** Resolve a term to its owner prefix (SemanticDB owner key), used for member lookups. */
-  private def resolveTermToOwner(term: Term): Option[String] = {
-    term match {
-      case Term.Name(n) =>
-        scopeStack.lookup(n, isType = false, inCallContext = false)
-          .orElse(PredefSymbols.rawLookup(n))
-          .orElse {
-            // Direct SymbolTable probe: try _empty_/ package + term symbol
-            val candidates = List(
-              SymbolUtils.termSymbol("_empty_/", n),
-              SymbolUtils.packageOwner(List(n))
-            )
-            candidates.find(st => symbolTable.get(st).isDefined)
-          }
-          .orElse(wrapperScan(topLevelPkgOwner, n, isType = false))
-          .orElse(Some(SymbolUtils.packageOwner(List(n)))) // fallback: treat as package path
-
-      case Term.Select(qual, name) =>
-        val qualOwner = resolveTermToOwner(qual)
-        val n = name.value
-        qualOwner.map { owner =>
-          SymbolUtils.termSymbol(owner, n)
-        }
-
-      case Term.New(init) =>
-        // `new C().member` — owner is the TYPE symbol of C, so members resolve to C#member
-        init.tpe match {
-          case Type.Name(n) =>
-            lookup(n, isType = true, inCallContext = false)
-          case Type.Select(qual, name) =>
-            resolveImportRefToOwner(qual).map(owner => SymbolUtils.typeSymbol(owner, name.value))
-          case _ => None
-        }
-
-      case _ => None
+    typeSymbols(init.tpe).filter(s => s.endsWith("#") && symbolTable.get(s).isDefined).foreach { typeSym =>
+      ScopeStack.findMethodOverload(typeSym, "<init>", symbolTable).foreach(emitRef(namePos, _))
     }
-  }
-
-  /** Plausible OWNER symbols for an unresolved qualifier (dep chains). */
-  private def resolveTermToOwnerCandidates(term: Term): List[String] = term match {
-    case Term.Name(n) =>
-      scopeStack.lookupCandidates(n, isType = false)
-    case Term.Select(qual, name) =>
-      resolveTermToOwnerCandidates(qual).flatMap { owner =>
-        List(SymbolUtils.termSymbol(owner, name.value),
-             if (owner.endsWith("/")) SymbolUtils.packageOwner((owner.stripSuffix("/").split('/').toList :+ name.value)) else SymbolUtils.termSymbol(owner, name.value))
-      }.distinct
-    case _ => Nil
-  }
-
-  /** Declared-type candidate OWNERS for a typed local/param name
-    * (`io` → `cats/effect/IO#` via `val io: IO[Unit]`). */
-  private def typedLocalOwnerCandidates(qual: Term): List[String] = qual match {
-    case Term.Name(n) => localTypeCandidates.getOrElse(n, Nil)
-    case _            => Nil
-  }
-
-  /** Record a name's declared-type candidates (dep types only — workspace
-    * locals resolve through the normal owner path). */
-  private def recordTypeCandidates(name: String, decltpe: Option[Type]): Unit = {
-    val cands = typeCandidatesOf(decltpe)
-    if (cands.nonEmpty) localTypeCandidates(name) = cands
-  }
-
-  /** Plausible TYPE symbols for a type tree — import candidates plus tparam
-    * context-bound candidates (e.g. `Monad` under `[F[_]: Monad]`). */
-  private def typeCandidatesOf(tpe: Option[Type]): List[String] = tpe match {
-    case None => Nil
-    case Some(t) =>
-      t match {
-        case Type.Name(n) =>
-          scopeStack.lookupCandidates(n, isType = true) ++ tparamBounds.getOrElse(n, Nil)
-        case Type.Select(_, name) =>
-          scopeStack.lookupCandidates(name.value, isType = true) ++ tparamBounds.getOrElse(name.value, Nil)
-        case Type.Apply(head, _) => typeCandidatesOf(Some(head))
-        case _                   => Nil
-      }
-  }
-
-  /** Resolve a Term.Ref to an owner prefix for type select resolution.
-    * Unresolvable first segments are treated as package paths (they accumulate
-    * with trailing `/`), never as raw names — a raw name produced malformed
-    * keys like `cats/effect.IO#` for `extends cats.effect.IO`. */
-  private def resolveImportRefToOwner(ref: Term.Ref): Option[String] = ref match {
-    case Term.Name(n) =>
-      scopeStack.lookup(n, isType = false, inCallContext = false)
-        .orElse(PredefSymbols.rawLookup(n))
-        .orElse(Some(SymbolUtils.packageOwner(List(n))))
-
-    case Term.Select(qual: Term.Ref, name) =>
-      resolveImportRefToOwner(qual).map { owner =>
-        if (owner.endsWith("/"))
-          SymbolUtils.packageOwner(owner.stripSuffix("/").split('/').toList :+ name.value)
-        else SymbolUtils.termSymbol(owner, name.value)
-      }
-
-    case _ => None
-  }
-
-  /** Emit refs for a Term.Ref prefix (used in Type.Select qual resolution). */
-  private def resolveImportPrefixRef(ref: Term.Ref): Unit = {
-    ref match {
-      case Term.Name(n) =>
-        lookup(n, isType = false, inCallContext = false) match {
-          case Some(sym) => emitRef(ref.pos, sym)
-          case None => emitRefUnresolved(ref.pos)
-        }
-      case Term.Select(qual: Term.Ref, name) =>
-        resolveImportPrefixRef(qual)
-        val n = name.value
-        val ownerOpt = resolveImportRefToOwner(qual)
-        ownerOpt match {
-          case Some(owner) =>
-            val memberSym = SymbolUtils.termSymbol(owner, n)
-            if (symbolTable.get(memberSym).isDefined) {
-              emitRef(name.pos, memberSym)
-            } else {
-              emitRefUnresolved(name.pos)
-            }
-          case None =>
-            emitRefUnresolved(name.pos)
-        }
-      case _ => ()
-    }
-  }
-
-  /** Check if `sym` is an object symbol (ends with `.` or `.)` but not `#`). */
-  private def isObjectSymbol(sym: String): Boolean = {
-    !sym.endsWith("#") && !sym.endsWith("/")
-  }
-
-  /** Check if `owner` has a term member `name` that is an object. */
-  private def isObjectOfOwner(owner: String, name: String): Boolean = {
-    val termSym = SymbolUtils.termSymbol(owner, name)
-    symbolTable.get(termSym).exists(!_.isType)
+    init.argClauses.foreach(_.values.foreach(resolveTree))
   }
 }

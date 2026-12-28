@@ -30,7 +30,7 @@ class SymbolTableTest extends FunSuite {
     assertEquals(table.get("_empty_/Bar#").map(_.path), Some(path2))
   }
 
-  test("two files adding same symbol: last-write-wins, removeByPath(fileB) then re-add restores") {
+  test("two files adding same symbol: last-write-wins, removing the winner falls back to the other file") {
     val table = new InMemorySymbolTable
     val sdA = SymbolDefinition("_empty_/X#", "X", isType = true, new Range(1, 0, 1, 1), path1)
     val sdB = SymbolDefinition("_empty_/X#", "X", isType = true, sentinel, path2)
@@ -43,13 +43,16 @@ class SymbolTableTest extends FunSuite {
     table.add(sdB)
     assertEquals(table.get("_empty_/X#"), Some(sdB))
 
-    // Remove fileB — symbol should be gone (last-write-wins tracking lost it)
-    table.removeByPath(path2)
-    assertEquals(table.get("_empty_/X#"), None)
+    // each file only reports its own definition
+    assertEquals(table.byPath(path1), Set(sdA))
+    assertEquals(table.byPath(path2), Set(sdB))
 
-    // Re-add fileA's entry — should be back
-    table.add(sdA)
+    // Remove fileB — fileA still declares the symbol
+    table.removeByPath(path2)
     assertEquals(table.get("_empty_/X#"), Some(sdA))
+
+    table.removeByPath(path1)
+    assertEquals(table.get("_empty_/X#"), None)
   }
 
   test("all returns all added definitions") {
