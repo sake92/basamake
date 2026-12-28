@@ -144,4 +144,16 @@ class ScalaHoverExtractorTest extends FunSuite {
     assert(res.isDefined, s"expected hover for root, got $res")
     assertEquals(res.map(_._1), Some("lazy val root"))
   }
+
+  test("an undocumented member does not show its neighbour's doc") {
+    val code = "object A {\n  /** Doc of a. */\n  def a = 1\n  def b = 2\n}"
+    assertEquals(extractAt(code, "a", "def a"), Some(("def a", Some("Doc of a."))))
+    assertEquals(extractAt(code, "b", "def b"), Some(("def b", None)))
+  }
+
+  test("doc above annotations; bounds and abstract types are shown") {
+    val code = "trait A {\n  /** Doc. */\n  @deprecated\n  def a[T <: Int](t: T): T\n  type Elem <: String\n}"
+    assertEquals(extractAt(code, "a", "def a"), Some(("def a[T <: Int](t: T): T", Some("Doc."))))
+    assert(extractAt(code, "Elem", "type Elem").exists(_._1.startsWith("type Elem")))
+  }
 }

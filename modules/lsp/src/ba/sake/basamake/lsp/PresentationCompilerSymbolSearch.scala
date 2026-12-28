@@ -68,7 +68,7 @@ private[lsp] final class PresentationCompilerSymbolSearch(
     val before = text.linesIterator.take(definitionLine).mkString("\n")
     val start = before.lastIndexOf("/**")
     val end = before.lastIndexOf("*/")
-    if (start < 0 || end < start || !before.substring(end + 2).trim.isEmpty) None
+    if (start < 0 || end < start || !before.substring(end + 2).linesIterator.map(_.trim).forall(l => l.isEmpty || l.startsWith("@"))) None
     else {
       val content = before.substring(start + 3, end)
         .linesIterator

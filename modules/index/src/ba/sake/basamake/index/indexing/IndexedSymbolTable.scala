@@ -219,7 +219,7 @@ class IndexedSymbolTable(
 
   /** True for method/constructor-shaped symbols: `name().`, `name(+N).`. */
   private def isMethodShaped(symbol: String): Boolean =
-    symbol.matches(".*\\(\\+\\d*\\)\\.")
+    symbol.matches(".*\\((\\+\\d+)?\\)\\.")
 
   private def indexPath(fingerprint: String): os.Path =
     cacheRoot / os.RelPath(fingerprint) / "index.lmdb"

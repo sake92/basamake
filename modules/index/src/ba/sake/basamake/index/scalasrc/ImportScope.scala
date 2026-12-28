@@ -17,85 +17,64 @@ object ImportScope {
       imp: Import,
       scopeStack: ScopeStack,
       emitRef: (Tree, String) => Unit
-  ): List[ImportScopeData] = {
-    imp.importers.toList.map { importer =>
-      val (prefix, altPrefixes) = resolveImportPrefix(importer.ref, scopeStack, emitRef)
-      val candidatePrefixes = List(prefix) ++ altPrefixes
-      val explicit = Map.newBuilder[String, String]
-      val wildcards = List.newBuilder[String]
-      val unimports = Set.newBuilder[String]
-      val candidates = Map.newBuilder[String, List[String]]
+  ): List[ImportScopeData] =
+    imp.importers.toList.map(parseImporter(_, scopeStack, emitRef))
 
-      importer.importees.foreach { importee =>
-        importee match {
-          case Importee.Name(n) =>
-            val name = n.value
-            resolveImportName(name, prefix, scopeStack.symbolTable) match {
-              case Some(sym) =>
-                emitRef(n, sym)
-                explicit += (name -> sym)
-              case None =>
-                val cands = emitUnresolvedImporteeForPrefixes(candidatePrefixes, name, emitRef, n, scopeStack.symbolTable)
-                if (cands.nonEmpty) candidates += (name -> cands)
-            }
+  def parseImporter(
+      importer: Importer,
+      scopeStack: ScopeStack,
+      emitRef: (Tree, String) => Unit
+  ): ImportScopeData = {
+    val (prefix, altPrefixes) = resolveImportPrefix(importer.ref, scopeStack, emitRef)
+    val candidatePrefixes = List(prefix) ++ altPrefixes
+    val explicit = Map.newBuilder[String, String]
+    val wildcards = List.newBuilder[String]
+    val unimports = Set.newBuilder[String]
+    val candidates = Map.newBuilder[String, List[String]]
 
-          case Importee.Rename(from, to) =>
-            val toName = to.value
-            resolveImportName(from.value, prefix, scopeStack.symbolTable) match {
-              case Some(sym) =>
-                emitRef(to, sym)
-                explicit += (toName -> sym)
-              case None =>
-                val cands = emitUnresolvedImporteeForPrefixes(candidatePrefixes, from.value, emitRef, to, scopeStack.symbolTable)
-                if (cands.nonEmpty) candidates += (toName -> cands)
-            }
-            // Also emit ref for original name
-            resolveImportName(from.value, prefix, scopeStack.symbolTable) match {
-              case Some(sym) =>
-                emitRef(from, sym)
-                explicit += (from.value -> sym)
-              case None =>
-                val cands = emitUnresolvedImporteeForPrefixes(candidatePrefixes, from.value, emitRef, from, scopeStack.symbolTable)
-                if (cands.nonEmpty) candidates += (from.value -> cands)
-            }
-
-          case Importee.Unimport(n) =>
-            unimports += n.value
-
-          case Importee.Wildcard() =>
-            // Wildcard: no individual refs; prefix resolved above. ALL candidate
-            // prefixes become wildcard owners (a `cats.syntax.all` may be an
-            // OBJECT, not a package — request-time verification decides).
-            wildcards ++= candidatePrefixes
-
-          case Importee.Given(tpe) =>
-            // `import a.b.{given Foo}` — resolve like a name import. v1: the
-            // given name goes into `explicit` so goto-def on the importee and
-            // on by-name given usages resolves; anonymous givens stay a non-goal.
-            typeNameOf(tpe).foreach { name =>
-              resolveImportName(name, prefix, scopeStack.symbolTable) match {
-                case Some(sym) =>
-                  emitRef(tpe, sym)
-                  explicit += (name -> sym)
-                case None =>
-                  val cands = emitUnresolvedImporteeForPrefixes(candidatePrefixes, name, emitRef, tpe, scopeStack.symbolTable)
-                  if (cands.nonEmpty) candidates += (name -> cands)
-              }
-            }
-
-          case Importee.GivenAll() =>
-            // `import a.b.given` — all givens: same as a wildcard (v1)
-            wildcards ++= candidatePrefixes
-        }
+    /** Bind `name` of the prefix as `as` and emit its refs at `trees`. */
+    def bind(name: String, as: String, trees: List[Tree]): Unit =
+      resolveImportName(name, prefix, scopeStack.symbolTable) match {
+        case sym :: others =>
+          trees.foreach(emitRef(_, sym))
+          explicit += (as -> sym)
+          if (others.nonEmpty) candidates += (as -> others)
+        case Nil =>
+          val cands = trees.flatMap(emitUnresolvedImporteeForPrefixes(candidatePrefixes, name, emitRef, _, scopeStack.symbolTable)).distinct
+          if (cands.nonEmpty) candidates += (as -> cands)
       }
 
-      ImportScopeData(
-        explicit = explicit.result(),
-        wildcards = wildcards.result(),
-        unimports = unimports.result(),
-        candidates = candidates.result()
-      )
+    importer.importees.foreach {
+      case Importee.Name(n) => bind(n.value, n.value, List(n))
+
+      case Importee.Rename(from, to) =>
+        // only the new name is in scope: `List` keeps its usual meaning after
+        // `import java.util.{List => JList}`, also next to a wildcard
+        bind(from.value, to.value, List(to, from))
+        unimports += from.value
+
+      case Importee.Unimport(n) => unimports += n.value
+
+      // ALL candidate prefixes become wildcard owners (a `cats.syntax.all` may
+      // be an OBJECT, not a package — request-time verification decides)
+      case Importee.Wildcard() => wildcards ++= candidatePrefixes
+
+      // `import a.b.{given Foo}` — resolve like a name import; anonymous givens
+      // stay a non-goal.
+      case Importee.Given(tpe) => typeNameOf(tpe).foreach(name => bind(name, name, List(tpe)))
+
+      // `import a.b.given` — all givens: same as a wildcard (v1)
+      case Importee.GivenAll() => wildcards ++= candidatePrefixes
+
+      case _ => ()
     }
+
+    ImportScopeData(
+      explicit = explicit.result(),
+      wildcards = wildcards.result(),
+      unimports = unimports.result(),
+      candidates = candidates.result()
+    )
   }
 
   /** Last name segment of a given-import type: `given Foo`, `given a.b.C`, `given Foo[Int]`. */
@@ -122,7 +101,10 @@ object ImportScope {
           .orElse(PredefSymbols.rawLookup(t.value))
           .map { sym => emitRef(t, sym); sym }
           .getOrElse {
-            val pkgSym = SymbolUtils.packageOwner(List(t.value))
+            // relative to an enclosing package (`import b.C` in `package a`), else absolute
+            val pkgSym = scopeStack.enclosingPackages.map(_ + SymbolUtils.packageOwner(List(t.value)))
+              .find(scopeStack.symbolTable.hasPackage)
+              .getOrElse(SymbolUtils.packageOwner(List(t.value)))
             emitRef(t, pkgSym)
             pkgSym
           }
@@ -142,10 +124,12 @@ object ImportScope {
           // candidate too; request-time verification decides which exists.
           val termAlt = SymbolUtils.termSymbol(qualOwner, n)
           emitRef(name, termAlt)
-          (pkgPath, qualAlts ++ List(termAlt))
+          // everything below an alternative OBJECT prefix is a member of it
+          val nested = qualAlts.map(SymbolUtils.termSymbol(_, n))
+          (pkgPath, List(termAlt) ++ nested)
         } else {
           emitRef(name, "")
-          (qualOwner + "/" + n + "/", qualAlts)
+          (memberSym, qualAlts)
         }
 
       case other: Term.Ref =>
@@ -168,13 +152,19 @@ object ImportScope {
     all.result().distinct
   }
 
-  /** Try to resolve an importee name against a prefix owner. */
-  private def resolveImportName(name: String, prefix: String, table: SymbolTable): Option[String] = {
-    val typeSym = SymbolUtils.typeSymbol(prefix, name)
-    val termSym = SymbolUtils.termSymbol(prefix, name)
-    if (table.get(typeSym).isDefined) Some(typeSym)
-    else if (table.get(termSym).isDefined) Some(termSym)
-    else None
+  /** Every workspace symbol an importee brings in, best first: class, object,
+    * method/val, or — for a package prefix — a top-level Scala 3 definition or a
+    * package object member. */
+  private def resolveImportName(name: String, prefix: String, table: SymbolTable): List[String] = {
+    def membersOf(owner: String): List[String] =
+      List(SymbolUtils.typeSymbol(owner, name), SymbolUtils.termSymbol(owner, name)).filter(table.get(_).isDefined) ++
+        ScopeStack.findMethodOverload(owner, name, table)
+    if (prefix.endsWith("/")) {
+      membersOf(prefix) ++
+        ScopeStack.wrapperMember(prefix, name, isType = true, table) ++
+        ScopeStack.wrapperMember(prefix, name, isType = false, table) ++
+        membersOf(prefix + "package.")
+    } else membersOf(prefix)
   }
 
   /** Source-parse fallback for an importee that misses the WORKSPACE symbol

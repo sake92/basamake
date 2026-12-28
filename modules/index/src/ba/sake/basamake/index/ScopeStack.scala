@@ -44,7 +44,9 @@ final case class ImportScopeData(
 /** Mutable scope stack wrapping `ArrayStack[Scope]` with a `lookup` method
   * that probes the `SymbolTable` for owner-scope and import-scope resolution.
   */
-class ScopeStack(val symbolTable: SymbolTable) {
+class ScopeStack(val symbolTable: SymbolTable, scalaRules: Boolean = false) {
+  // `scalaRules`: terms prefer the companion object over the class, and a method
+  // may be referenced without parentheses. Java keeps fields and methods apart.
 
   private val stack = mutable.ArrayStack.empty[Scope]
 
@@ -67,33 +69,46 @@ class ScopeStack(val symbolTable: SymbolTable) {
     * @param inCallContext true if this reference is the `fun` of a call (`foo(...)`)
     * @return Some(symbol) if resolved, None otherwise
     */
-  def lookup(name: String, isType: Boolean, inCallContext: Boolean): Option[String] = boundary {
+  def lookup(name: String, isType: Boolean, inCallContext: Boolean): Option[String] =
+    if (!isType) walk(name, isType, inCallContext, objectsAsTypes = false)
+    else {
+      // types and terms are separate namespaces: an object only stands in for a
+      // type (`o: Obj`) when no scope has a type of that name
+      walk(name, isType, inCallContext, objectsAsTypes = false)
+        .orElse(walk(name, isType, inCallContext, objectsAsTypes = true))
+    }
+
+  private def walk(name: String, isType: Boolean, inCallContext: Boolean, objectsAsTypes: Boolean): Option[String] = boundary {
     val it = stack.iterator
     while (it.hasNext) {
       it.next() match {
         case LocalScope(bindings) =>
+          if (isType) bindings.get(ScopeStack.typeKey(name)).foreach(sym => break(Some(sym)))
           bindings.get(name).foreach { sym =>
             val matchesShape = if (isType) sym.endsWith("#") else !sym.endsWith("#")
             if (matchesShape) break(Some(sym))
           }
 
         case OwnerScope(ownerKey) =>
+          if (scalaRules && !isType) {
+            resolveMemberOf(ownerKey, name, inCallContext).foreach(sym => break(Some(sym)))
+          }
           if (isType || name.headOption.exists(_.isUpper)) {
             val typeSym = SymbolUtils.typeSymbol(ownerKey, name)
             if (symbolTable.get(typeSym).isDefined) break(Some(typeSym))
             // For type lookups, also try term symbol (objects used as types, e.g. `o: Obj`)
             val termSym = SymbolUtils.termSymbol(ownerKey, name)
-            if (symbolTable.get(termSym).isDefined) break(Some(termSym))
+            if ((!isType || objectsAsTypes) && symbolTable.get(termSym).isDefined) break(Some(termSym))
           }
-          if (!isType) {
-            if (inCallContext) {
-              ScopeStack.findMethodOverload(ownerKey, name, symbolTable).foreach(sym => break(Some(sym)))
-            }
-            val termSym = SymbolUtils.termSymbol(ownerKey, name)
-            if (symbolTable.get(termSym).isDefined) break(Some(termSym))
+          if (!isType && !scalaRules) {
+            resolveMemberOf(ownerKey, name, inCallContext).foreach(sym => break(Some(sym)))
+          }
+          // top-level Scala 3 defs of the package, declared in any file
+          if (scalaRules && ownerKey.endsWith("/")) {
+            ScopeStack.wrapperMember(ownerKey, name, isType, symbolTable).foreach(sym => break(Some(sym)))
           }
 
-        case ImportScopeData(explicit, wildcards, unimports, methodImports, _) =>
+        case ImportScopeData(explicit, wildcards, unimports, methodImports, candidates) =>
           // Java static single-type import of a METHOD: the member is stored as
           // name → owner type; probe the owner's overloads first so a call binds
           // to the method symbol (the term symbol is never in the table).
@@ -109,6 +124,11 @@ class ScopeStack(val symbolTable: SymbolTable) {
             // symbol) must NOT resolve — it would emit a bogus ref.
             if (matchesShape && symbolTable.get(sym).isDefined) break(Some(sym))
           }
+          // the other symbols an import brings in (companion object, overload, …)
+          candidates.getOrElse(name, Nil).foreach { sym =>
+            val matchesShape = if (isType) sym.endsWith("#") else !sym.endsWith("#")
+            if (matchesShape && symbolTable.get(sym).isDefined) break(Some(sym))
+          }
           if (!unimports.contains(name)) {
             for (prefix <- wildcards) {
               val candidate =
@@ -117,12 +137,12 @@ class ScopeStack(val symbolTable: SymbolTable) {
                   if (symbolTable.get(ts).isDefined) Some(ts)
                   else {
                     val te = SymbolUtils.termSymbol(prefix, name)
-                    if (symbolTable.get(te).isDefined) Some(te) else None
+                    if (objectsAsTypes && symbolTable.get(te).isDefined) Some(te) else None
                   }
                 } else Some(SymbolUtils.termSymbol(prefix, name))
               candidate.foreach(c => if (symbolTable.get(c).isDefined) break(Some(c)))
 
-              if (!isType && inCallContext) {
+              if (!isType && (inCallContext || scalaRules)) {
                 ScopeStack.findMethodOverload(prefix, name, symbolTable).foreach(sym => break(Some(sym)))
               }
 
@@ -135,14 +155,16 @@ class ScopeStack(val symbolTable: SymbolTable) {
                   val ts = SymbolUtils.typeSymbol(pkgObj, name)
                   if (symbolTable.get(ts).isDefined) break(Some(ts))
                   val te = SymbolUtils.termSymbol(pkgObj, name)
-                  if (symbolTable.get(te).isDefined) break(Some(te))
+                  if (objectsAsTypes && symbolTable.get(te).isDefined) break(Some(te))
                 } else {
-                  if (inCallContext) {
+                  if (inCallContext || scalaRules) {
                     ScopeStack.findMethodOverload(pkgObj, name, symbolTable).foreach(sym => break(Some(sym)))
                   }
                   val termSym = SymbolUtils.termSymbol(pkgObj, name)
                   if (symbolTable.get(termSym).isDefined) break(Some(termSym))
                 }
+                if (scalaRules)
+                  ScopeStack.wrapperMember(prefix, name, isType, symbolTable).foreach(sym => break(Some(sym)))
               }
             }
           }
@@ -163,7 +185,7 @@ class ScopeStack(val symbolTable: SymbolTable) {
     while (it.hasNext) {
       it.next() match {
         case LocalScope(bindings) =>
-          if (bindings.contains(name)) return Nil
+          if (bindings.contains(name) || bindings.contains(ScopeStack.typeKey(name))) return Nil
         case OwnerScope(ownerKey) =>
           if (symbolTable.get(SymbolUtils.typeSymbol(ownerKey, name)).isDefined ||
               symbolTable.get(SymbolUtils.termSymbol(ownerKey, name)).isDefined) return Nil
@@ -212,8 +234,23 @@ class ScopeStack(val symbolTable: SymbolTable) {
       if (methodSym.isDefined) return methodSym
     }
     val termSym = SymbolUtils.termSymbol(owner, name)
-    if (symbolTable.get(termSym).isDefined) Some(termSym) else None
+    if (symbolTable.get(termSym).isDefined) Some(termSym)
+    else if (scalaRules && !inCallContext) ScopeStack.findMethodOverload(owner, name, symbolTable)
+    else None
   }
+
+  /** True when `name` is explicitly imported from outside the workspace. Such an
+    * import wins over default imports (`import scala.collection.mutable.Map`). */
+  def isImportedFromDep(name: String, isType: Boolean): Boolean =
+    stack.iterator.exists {
+      case i: ImportScopeData =>
+        i.candidates.getOrElse(name, Nil).exists(s => s.endsWith("#") == isType && symbolTable.get(s).isEmpty)
+      case _ => false
+    }
+
+  /** Enclosing packages, innermost first (`a/b/`, `a/`). */
+  def enclosingPackages: List[String] =
+    stack.iterator.collect { case OwnerScope(o) if o.endsWith("/") && o != "_empty_/" => o }.toList.distinct
 
   /** Last-resort probe of the empty package (`_empty_/Name#` / `_empty_/Name.`). */
   def probeEmptyPackage(name: String, isType: Boolean): Option[String] = {
@@ -228,6 +265,28 @@ class ScopeStack(val symbolTable: SymbolTable) {
 }
 
 object ScopeStack {
+  /** `LocalScope` key of a TYPE binding whose symbol does not end in `#` (type
+    * params, local classes): keeps them apart from same-named terms. */
+  def typeKey(name: String): String = s"#$name"
+
+  /** Scala 3 top-level definition `name` of package `pkgOwner`, from any file:
+    * `pkg/<File>$package.name` in term, method or type shape. */
+  def wrapperMember(pkgOwner: String, name: String, isType: Boolean, symbolTable: SymbolTable): Option[String] = {
+    val escaped = SymbolUtils.escapedName(name)
+    val marker = "$package"
+    symbolTable.symbolsIn(pkgOwner, escaped).toList.sorted.find { sym =>
+      // `X$package.name…`; the wrapper name itself is backticked for file names
+      // that are not identifiers (`my-file$package`)
+      val rest = sym.stripPrefix(pkgOwner)
+      val at = rest.indexOf(marker)
+      at > 0 && {
+        val member = rest.substring(at + marker.length).stripPrefix("`").stripPrefix(".")
+        if (isType) member == s"$escaped#"
+        else member == s"$escaped." || (member.startsWith(s"$escaped(") && member.endsWith(")."))
+      }
+    }
+  }
+
   /** Defensive cap for overload-index scans. SemanticDB method symbols are
     * `name().`, `name(+1).`, `name(+2).`, … — overload sets are normally
     * contiguous, but best-effort/partial tables can have gaps. The cap keeps a
