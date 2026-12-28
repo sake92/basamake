@@ -68,6 +68,8 @@ class BspConnection (
   @volatile private var spawning = false
   /** Compile target IDs that arrived during spawn. Dedup via addIfAbsent. */
   private val pendingCompileTargetIds = new CopyOnWriteArrayList[BuildTargetIdentifier]()
+  /** Files whose compile was requested during spawn. */
+  private val pendingCompileUris = ConcurrentHashMap.newKeySet[String]()
   /** Targets with a scheduled-but-not-started compile — the debounce/coalesce set. */
   private val pendingCompileTargets = new ConcurrentHashMap[BuildTargetIdentifier, java.lang.Long]()
   @volatile private var autoCompile = spec.autoCompile
@@ -93,6 +95,7 @@ class BspConnection (
       autoCompile = enabled
       compileGeneration.incrementAndGet()
       pendingCompileTargetIds.clear()
+      pendingCompileUris.clear()
       pendingCompileTargets.clear()
     }
   }
@@ -119,7 +122,8 @@ class BspConnection (
       try {
         events.onConnectionStarted(spec)
         spawnAndHandshake()
-        process.foreach(_.onExit().thenRun(() => alive = false))
+        // a killed predecessor may exit late — it must not mark its successor dead
+        process.foreach(p => p.onExit().thenRun(() => if (process.contains(p)) alive = false))
         alive = true
         events.onConnectionSucceeded(spec, sourceDirsByTarget.size)
         // Index catch-up: push ALL targets' semanticdb dirs to the index right after
@@ -133,6 +137,7 @@ class BspConnection (
       } catch {
         case e: Exception =>
           pendingCompileTargetIds.clear()   // discard queued work
+          pendingCompileUris.clear()
           events.onConnectionFailed(spec, e.getMessage)
           throw e
       } finally {
@@ -180,8 +185,9 @@ class BspConnection (
     if (!autoCompile) { poke(); return }
     if (!alive) {
       if (spawning) {
-        val tids = selectTargets(uri)
-        for (tid <- tids) pendingCompileTargetIds.addIfAbsent(tid)
+        // targets are unknown until the first handshake completes
+        pendingCompileUris.add(uri)
+        if (!spawning) drainPendingCompiles() // finished meanwhile
         return
       }
       ensureConnected()
@@ -250,6 +256,7 @@ class BspConnection (
       alive = false
       spawning = false
       pendingCompileTargetIds.clear()
+      pendingCompileUris.clear()
       pendingCompileTargets.clear()
       compileExecutor.shutdownNow()
       tryGracefulShutdown()
@@ -280,6 +287,8 @@ class BspConnection (
   }
 
   private def drainPendingCompiles(): Unit = {
+    val uris = pendingCompileUris.asScala.toList.filter(pendingCompileUris.remove)
+    if (uris.nonEmpty && alive) scheduleCompiles(uris.flatMap(selectTargets).distinct)
     if (pendingCompileTargetIds.isEmpty) return
     val targetIds = {
       val list = new java.util.ArrayList(pendingCompileTargetIds)
