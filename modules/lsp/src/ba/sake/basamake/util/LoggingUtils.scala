@@ -1,9 +1,10 @@
 package ba.sake.basamake.util
 
 import ch.qos.logback.classic.LoggerContext
-import ch.qos.logback.classic.encoder.PatternLayoutEncoder
+import ch.qos.logback.classic.PatternLayout
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.FileAppender
+import ch.qos.logback.core.encoder.LayoutWrappingEncoder
 import com.typesafe.scalalogging.StrictLogging
 import org.slf4j.LoggerFactory
 
@@ -24,9 +25,14 @@ object LoggingUtils extends StrictLogging {
     os.makeDir.all(logsDir)
     val logFile = (logsDir / "basamake.log").toString
 
-    val encoder = PatternLayoutEncoder()
+    val layout = WorkspaceRelativeLayout(workspace)
+    layout.setContext(ctx)
+    layout.setPattern("%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n")
+    layout.start()
+
+    val encoder = LayoutWrappingEncoder[ILoggingEvent]()
     encoder.setContext(ctx)
-    encoder.setPattern("%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n")
+    encoder.setLayout(layout)
     encoder.start()
 
     val appender = FileAppender[ILoggingEvent]()
@@ -37,6 +43,8 @@ object LoggingUtils extends StrictLogging {
     appender.start()
 
     rootLogger.addAppender(appender)
+    // the root itself stays absolute, so relative paths below can be resolved
+    logger.info(s"Paths in this log are relative to $workspace")
     logger.info(s"File logging configured: $logFile")
 
   /** Opt-in DEBUG diagnostics for workspace startup: when the user sets
