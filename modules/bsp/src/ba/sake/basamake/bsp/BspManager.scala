@@ -88,8 +88,9 @@ class BspManager (
     warmDepsBySourceRoot = warmDeps
     // Register warm-start dependency sources: cached jars become routable NOW,
     // uncached jars stay unindexed until a file of that target is opened.
-    warmDeps.foreach { case (srcRoot, deps) =>
-      try depsSymbolTable.registerTarget(srcRoot.toString, deps)
+    // Several targets usually share one source root — keep their jar sets apart.
+    warmDeps.zipWithIndex.foreach { case ((srcRoot, deps), i) =>
+      try depsSymbolTable.registerTarget(s"warm-$i:$srcRoot", deps)
       catch { case e: Exception => logger.warn(s"registerTarget failed for $srcRoot: ${e.getMessage}", e) }
     }
     val discovered = BspDiscovery.discover(workspaceRoot, watchFilter.engine)
@@ -367,9 +368,16 @@ class BspManager (
       case None       => Nil
     }
     if (live.nonEmpty) live
-    else warmDepsBySourceRoot.collectFirst {
-      case (root, deps) if uriPathUnderRoot(uri, root) => deps
-    }.getOrElse(depFileCandidates(uri))
+    else {
+      // The persisted data doesn't say which of the targets under a root owns the
+      // file: offer the jars of all of them (nearest root only).
+      val matching = warmDepsBySourceRoot.filter { case (root, _) => uriPathUnderRoot(uri, root) }
+      if (matching.isEmpty) depFileCandidates(uri)
+      else {
+        val nearest = matching.map(_._1.segmentCount).max
+        matching.filter(_._1.segmentCount == nearest).flatMap(_._2).distinct
+      }
+    }
   }
 
   /** Exact live compiler inputs for the build target owning `uri`. */

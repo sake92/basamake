@@ -58,4 +58,17 @@ class BspRouterTest extends FunSuite {
       assertEquals(router.route(fileUri), None, "no .bsp root left after unregister")
     }
   }
+
+  test("a BSP root registered after a failed lookup is found") {
+    withTempDir { root =>
+      val router = BspRouter()
+      val fileUri = Files.createDirectories(root.resolve("a/b")).resolve("Test.scala").toUri.toString
+      assertEquals(router.route(fileUri), None)
+
+      val bspDir = Files.createDirectory(root.resolve(".bsp"))
+      val connId = BspConnectionId("sbt-conn")
+      router.registerBspRoot(bspDir.toRealPath(), Set(connId))
+      assertEquals(router.route(fileUri), Some(connId))
+    }
+  }
 }

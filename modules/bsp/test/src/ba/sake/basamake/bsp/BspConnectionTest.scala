@@ -882,6 +882,81 @@ class BspConnectionTest extends FunSuite {
         "known deps must survive an empty refresh")
     } finally os.remove.all(root)
   }
+
+  test("compile requested during the FIRST spawn runs once targets are known") {
+    val compileCount = new AtomicInteger(0)
+    val spawning = new java.util.concurrent.CountDownLatch(1)
+    val release = new java.util.concurrent.CountDownLatch(1)
+    val tid = new BuildTargetIdentifier("//test")
+    val item = new SourceItem("file:///test/", SourceItemKind.DIRECTORY, false)
+    val conn = new BspConnection(
+      spec = fakeSpec,
+      spawnFn = () => {
+        spawning.countDown()
+        release.await()
+        val proc = new FakeProcess {
+          override def isAlive = true
+          override def onExit() = new CompletableFuture[java.lang.Process]()
+        }
+        val server = new MockBuildServer {
+          override def buildTargetCompile(p: CompileParams) = {
+            compileCount.incrementAndGet()
+            super.buildTargetCompile(p)
+          }
+        }
+        HandshakeResult(proc, server,
+          new SourcesResult(java.util.List.of(new SourcesItem(tid, java.util.List.of(item)))),
+          new DependencySourcesResult(java.util.Collections.emptyList()),
+          emptyScalacOptions)
+      },
+      killTreeFn = _ => (),
+      events = noopSink,
+      debounceMs = 50
+    )
+    val t = new Thread(() => conn.poke())
+    t.start()
+    assert(spawning.await(5, TimeUnit.SECONDS))
+    conn.requestCompile("file:///test/Foo.scala")
+    release.countDown()
+    t.join(5000)
+    val deadline = System.currentTimeMillis() + 5000
+    while (compileCount.get() < 1 && System.currentTimeMillis() < deadline) Thread.sleep(20)
+    assertEquals(compileCount.get(), 1)
+  }
+
+  test("late exit of a replaced process does not mark its successor dead") {
+    val spawnCount = new AtomicInteger(0)
+    val firstExit = new CompletableFuture[java.lang.Process]()
+    val conn = new BspConnection(
+      spec = fakeSpec,
+      spawnFn = () => {
+        val n = spawnCount.incrementAndGet()
+        val proc = new FakeProcess {
+          override def isAlive = true
+          override def onExit() = if (n == 1) firstExit else new CompletableFuture[java.lang.Process]()
+        }
+        val server = new MockBuildServer {
+          override def workspaceBuildTargets() =
+            if (n == 1) CompletableFuture.failedFuture(
+              new org.eclipse.lsp4j.jsonrpc.JsonRpcException(new java.io.IOException("Stream closed")))
+            else super.workspaceBuildTargets()
+        }
+        HandshakeResult(proc, server,
+          new SourcesResult(java.util.Collections.emptyList()),
+          new DependencySourcesResult(java.util.Collections.emptyList()),
+          emptyScalacOptions)
+      },
+      killTreeFn = _ => (),
+      events = noopSink,
+      debounceMs = 50
+    )
+    conn.poke() // spawn #1
+    conn.poke() // broken stream: replaced by #2
+    assertEquals(spawnCount.get(), 2)
+    firstExit.complete(null) // completes dependents synchronously
+    conn.poke()
+    assertEquals(spawnCount.get(), 2, "the healthy second process must be kept")
+  }
 }
 
 /** Minimal FakeProcess — only the methods BspConnection touches. */
