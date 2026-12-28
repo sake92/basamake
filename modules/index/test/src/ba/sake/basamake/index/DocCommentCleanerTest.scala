@@ -73,4 +73,12 @@ class DocCommentCleanerTest extends FunSuite {
         |```""".stripMargin
     )
   }
+
+  test("dollar signs and backslashes in code are kept") {
+    assertEquals(DocCommentCleaner.clean("/** Use {@code a$1\\b} and {@link Foo $x}. */"), "Use a$1\\b and $x.")
+  }
+
+  test("generics and comparisons are not html tags") {
+    assertEquals(DocCommentCleaner.clean("/** A List<String> where a < b and c > d. */"), "A List<String> where a < b and c > d.")
+  }
 }

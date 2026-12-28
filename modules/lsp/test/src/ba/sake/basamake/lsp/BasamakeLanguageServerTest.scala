@@ -118,7 +118,7 @@ class BasamakeLanguageServerTest extends FunSuite {
 
       assert(hover != null, "expected hover for getMsg")
       val md = hover.getContents.getRight.getValue
-      assert(md.contains("**def getMsg(): String**"), s"hover missing signature: $md")
+      assert(md.contains("```scala\ndef getMsg(): String\n```"), s"hover missing signature: $md")
       assert(md.contains("Returns a greeting message."), s"hover missing doc: $md")
       assert(md.contains("utils.scala:3"), s"hover missing location footer: $md")
     } finally os.remove.all(root)
@@ -261,8 +261,9 @@ class BasamakeLanguageServerTest extends FunSuite {
       server.didChangeWatchedFiles(new DidChangeWatchedFilesParams(
         java.util.List.of(new FileEvent(newFileUri, FileChangeType.Created))))
 
-      val dump = os.read(root / ".basamake" / "index_sources.txt")
-      assert(dump.contains("New.sbt"), s"expected New.sbt in index_sources.txt dump, got:\n$dump")
+      // events are applied off the message thread
+      def dump = os.read(root / ".basamake" / "index_sources.txt")
+      assert(eventually(dump.contains("New.sbt")), s"expected New.sbt in index_sources.txt dump, got:\n$dump")
     } finally os.remove.all(root)
   }
 
@@ -282,8 +283,34 @@ class BasamakeLanguageServerTest extends FunSuite {
           new FileEvent(newFileUri, FileChangeType.Created),
           new FileEvent(changedFileUri, FileChangeType.Changed))))
 
-      val dump = os.read(root / ".basamake" / "index_sources.txt")
-      assert(dump.contains("New.sbt"), s"expected New.sbt in index_sources.txt dump, got:\n$dump")
+      // events are applied off the message thread
+      def dump = os.read(root / ".basamake" / "index_sources.txt")
+      assert(eventually(dump.contains("New.sbt")), s"expected New.sbt in index_sources.txt dump, got:\n$dump")
+    } finally os.remove.all(root)
+  }
+
+  test("goto definition follows unsaved edits; non-file documents are ignored") {
+    val root = os.temp.dir(prefix = "lsp-unsaved")
+    try {
+      val file = root / "src" / "A.scala"
+      val saved = "object A {\n  def foo = 1\n  val x = foo\n}\n"
+      os.write(file, saved, createFolders = true)
+      val server = new BasamakeLanguageServer(root)
+      server.connect(new TestLanguageClient)
+      server.initialize(new InitializeParams()).get(10, TimeUnit.SECONDS)
+      assert(eventually(server.isWorkspaceIndexingDone), "workspace index should finish")
+
+      server.didOpen(new DidOpenTextDocumentParams(new TextDocumentItem("untitled:Untitled-1", "scala", 1, "object U")))
+      val uri = file.toNIO.toUri.toString
+      server.didOpen(new DidOpenTextDocumentParams(new TextDocumentItem(uri, "scala", 1, saved)))
+      server.didChange(new DidChangeTextDocumentParams(
+        new VersionedTextDocumentIdentifier(uri, 2),
+        java.util.List.of(new TextDocumentContentChangeEvent("// new\n// lines\n" + saved))))
+
+      def definitionAt(line: Int, char: Int) = server.definition(
+        new DefinitionParams(new TextDocumentIdentifier(uri), new Position(line, char))).get(10, TimeUnit.SECONDS).getLeft
+      assertEquals(definitionAt(4, 11).get(0).getRange.getStart, new Position(3, 6))
+      assert(definitionAt(0, 3).isEmpty)
     } finally os.remove.all(root)
   }
 }

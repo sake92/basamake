@@ -30,12 +30,16 @@ object ScalaHoverExtractor {
       }
   }
 
-  /** Match the definition at `range`: primary (line + name), then (line + name-span
-    * containing the start column) for resilience against shortName/symbol drift. */
+  /** Match the definition at `range`: exact name position, then (line + name),
+    * then (line + name-span containing the start column) for resilience against
+    * shortName/symbol drift. */
   private def findCandidate(candidates: Vector[Candidate], shortName: String, range: Range): Option[Candidate] = {
+    val name = shortName.stripPrefix("`").stripSuffix("`")
     val onLine = candidates.filter(_.pos.startLine == range.startLine)
-    onLine
-      .find(_.name == shortName)
+    // candidates are collected inside-out: the last one is the whole definition
+    // (`lazy val x: T`), an earlier one just its pattern (`x`)
+    onLine.filter(c => c.pos.startColumn == range.startCharacter && c.name == name).lastOption
+      .orElse(onLine.filter(_.name == name).lastOption)
       .orElse {
         onLine.find(c => c.pos.startColumn <= range.startCharacter && range.startCharacter < c.pos.endColumn)
       }
@@ -43,28 +47,34 @@ object ScalaHoverExtractor {
 
   // ── candidate collection ─────────────────────────────────────
 
-  private final case class Candidate(pos: Position, name: String, render: () => String)
+  private final case class Candidate(tree: Tree, pos: Position, name: String, render: () => String)
 
   private def collectCandidates(t: Tree, out: mutable.ArrayBuffer[Candidate]): Unit = {
     t.children.foreach(child => collectCandidates(child, out))
+    def candidate(pos: Position, name: String, render: () => String): Unit =
+      out.append(Candidate(t, pos, name, render))
     t match {
-      case d: Defn.Def       => out.append(Candidate(d.name.pos, d.name.value, () => renderDefnDef(d)))
-      case d: Decl.Def       => out.append(Candidate(d.name.pos, d.name.value, () => renderDeclDef(d)))
-      case d: Defn.Val       => d.pats.foreach { case pv: Pat.Var => out.append(Candidate(pv.name.pos, pv.name.value, () => renderVal(d.mods, "val", pv.name.value, d.decltpe))); case _ => () }
-      case d: Decl.Val       => d.pats.foreach { case pv: Pat.Var => out.append(Candidate(pv.name.pos, pv.name.value, () => renderVal(d.mods, "val", pv.name.value, Some(d.decltpe)))); case _ => () }
-      case d: Defn.Var       => d.pats.foreach { case pv: Pat.Var => out.append(Candidate(pv.name.pos, pv.name.value, () => renderVal(d.mods, "var", pv.name.value, d.decltpe))); case _ => () }
-      case d: Decl.Var       => d.pats.foreach { case pv: Pat.Var => out.append(Candidate(pv.name.pos, pv.name.value, () => renderVal(d.mods, "var", pv.name.value, Some(d.decltpe)))); case _ => () }
-      case d: Defn.Class     => out.append(Candidate(d.name.pos, d.name.value, () => renderClass(d)))
-      case d: Defn.Trait     => out.append(Candidate(d.name.pos, d.name.value, () => renderTrait(d)))
-      case d: Defn.Object    => out.append(Candidate(d.name.pos, d.name.value, () => renderObject(d)))
-      case d: Defn.Enum      => out.append(Candidate(d.name.pos, d.name.value, () => renderEnum(d)))
-      case d: Defn.EnumCase  => out.append(Candidate(d.name.pos, d.name.value, () => renderEnumCase(d)))
-      case d: Defn.RepeatedEnumCase => d.cases.foreach(c => out.append(Candidate(c.pos, c.value, () => s"case ${c.value}")))
-      case d: Defn.Type      => out.append(Candidate(d.name.pos, d.name.value, () => renderTypeAlias(d)))
-      case d: Defn.Given     => out.append(Candidate(d.name.pos, d.name.value, () => renderGiven(d)))
-      case d: Defn.GivenAlias => out.append(Candidate(d.name.pos, d.name.value, () => renderGivenAlias(d)))
-      case d: Pkg.Object     => out.append(Candidate(d.name.pos, d.name.value, () => s"package object ${d.name.value}"))
-      case p: Term.Param     => out.append(Candidate(p.name.pos, p.name.value, () => renderParam(p)))
+      case d: Defn.Def       => candidate(d.name.pos, d.name.value, () => renderDefnDef(d))
+      case d: Decl.Def       => candidate(d.name.pos, d.name.value, () => renderDeclDef(d))
+      case d: Defn.Val       => d.pats.foreach { case pv: Pat.Var => candidate(pv.name.pos, pv.name.value, () => renderVal(d.mods, "val", pv.name.value, d.decltpe)); case _ => () }
+      case d: Decl.Val       => d.pats.foreach { case pv: Pat.Var => candidate(pv.name.pos, pv.name.value, () => renderVal(d.mods, "val", pv.name.value, Some(d.decltpe))); case _ => () }
+      case d: Defn.Var       => d.pats.foreach { case pv: Pat.Var => candidate(pv.name.pos, pv.name.value, () => renderVal(d.mods, "var", pv.name.value, d.decltpe)); case _ => () }
+      case d: Decl.Var       => d.pats.foreach { case pv: Pat.Var => candidate(pv.name.pos, pv.name.value, () => renderVal(d.mods, "var", pv.name.value, Some(d.decltpe))); case _ => () }
+      case d: Defn.Class     => candidate(d.name.pos, d.name.value, () => renderClass(d))
+      case d: Defn.Trait     => candidate(d.name.pos, d.name.value, () => renderTrait(d))
+      case d: Defn.Object    => candidate(d.name.pos, d.name.value, () => renderObject(d))
+      case d: Defn.Enum      => candidate(d.name.pos, d.name.value, () => renderEnum(d))
+      case d: Defn.EnumCase  => candidate(d.name.pos, d.name.value, () => renderEnumCase(d))
+      case d: Defn.RepeatedEnumCase => d.cases.foreach(c => candidate(c.pos, c.value, () => s"case ${c.value}"))
+      case d: Defn.Type      => candidate(d.name.pos, d.name.value, () => renderTypeAlias(d))
+      case d: Defn.Given     => candidate(d.name.pos, d.name.value, () => renderGiven(d))
+      case d: Defn.GivenAlias => candidate(d.name.pos, d.name.value, () => renderGivenAlias(d))
+      case d: Pkg.Object     => candidate(d.name.pos, d.name.value, () => s"package object ${d.name.value}")
+      case d: Decl.Type      => candidate(d.name.pos, d.name.value, () => s"${renderMods(d.mods)}type ${d.name.value}${renderTypeParams(d.tparamClause.values)}${d.bounds}".trim)
+      case p: Type.Param     => candidate(p.name.pos, p.name.value, () => s"type ${p}")
+      case p: Pat.Typed      => p.lhs match { case pv: Pat.Var => candidate(pv.name.pos, pv.name.value, () => s"val ${pv.name.value}: ${renderType(p.rhs)}"); case _ => () }
+      case p: Pat.Var        => candidate(p.name.pos, p.name.value, () => s"val ${p.name.value}")
+      case p: Term.Param     => candidate(p.name.pos, p.name.value, () => renderParam(p))
       case _                 => ()
     }
   }
@@ -161,7 +171,7 @@ object ScalaHoverExtractor {
   }
 
   private def renderTypeParams(tparams: List[Type.Param]): String =
-    if (tparams.isEmpty) "" else tparams.map(_.name.value).mkString("[", ", ", "]")
+    if (tparams.isEmpty) "" else tparams.map(_.toString).mkString("[", ", ", "]")
 
   /** Type params from modern param-clause-group API (replaces deprecated `tparams`). */
   private def tparamsOf(groups: List[Member.ParamClauseGroup]): List[Type.Param] =
@@ -185,15 +195,17 @@ object ScalaHoverExtractor {
 
   // ── doc comment extraction ───────────────────────────────────
 
-  /** Closest scaladoc comment token ending at most 2 lines above the definition
-    * (allows one blank line between doc and def). */
+  /** The last scaladoc directly before the definition: only whitespace and other
+    * comments (at most one blank line) may separate them, so a neighbour's doc is never picked up. */
   private def findDocComment(src: Source, c: Candidate): Option[String] = {
-    if (c.pos == Position.None) return None
-    val comments = src.tokens.collect { case t: Token.Comment if t.text.startsWith("/**") => t }
-    comments
-      .filter(t => t.pos.endLine <= c.pos.startLine && t.pos.endLine >= c.pos.startLine - 2)
-      .sortBy(_.pos.end)
-      .lastOption
-      .map(_.text)
+    if (c.pos == Position.None || c.tree.is[Term.Param] || c.tree.is[Type.Param]) return None
+    val start = c.tree.pos.start // incl. annotations and modifiers
+    src.tokens.iterator.takeWhile(_.pos.start < start).foldLeft(Option.empty[String]) {
+      // more than one blank line in between: a free-standing comment
+      case (_, t: Token.Comment) if t.text.startsWith("/**") =>
+        Option.when(c.tree.pos.startLine - t.pos.endLine <= 2)(t.text)
+      case (doc, _: Token.Comment | _: Token.Whitespace)      => doc
+      case _                                                  => None
+    }
   }
 }

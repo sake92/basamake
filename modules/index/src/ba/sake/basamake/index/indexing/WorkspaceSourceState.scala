@@ -29,8 +29,17 @@ private[indexing] final class WorkspaceSourceState {
   private[indexing] val diskStamps = new ConcurrentHashMap[os.Path, (Long, Long)]()
   private[indexing] val semanticdbStamps = new ConcurrentHashMap[os.Path, (Long, Long)]()
 
+  /** Bumped whenever workspace definitions change; occurrences parsed from source
+    * depend on them (a name may have become resolvable in another file). */
+  private[indexing] val definitionsVersion = new java.util.concurrent.atomic.AtomicLong(0)
+  /** definitionsVersion each open buffer was resolved against. */
+  private[indexing] val bufferVersions = new ConcurrentHashMap[os.Path, java.lang.Long]()
+  /** Disk stamp of each source at its last definition extraction. */
+  private[indexing] val definitionStamps = new ConcurrentHashMap[os.Path, (Long, Long)]()
+
   private final case class SourceParseCacheEntry(
       stamp: (Long, Long),
+      version: Long,
       occurrences: Vector[ReferenceOccurrence],
       locals: Vector[SymbolDefinition]
   )
@@ -61,18 +70,20 @@ private[indexing] final class WorkspaceSourceState {
 
   def cachedParse(path: os.Path, stamp: (Long, Long)): Option[ResolvedFile] = {
     val cached = sourceParseCache.get(path)
-    Option.when(cached != null && cached.stamp == stamp)(ResolvedFile(cached.occurrences, cached.locals))
+    Option.when(cached != null && cached.stamp == stamp && cached.version == definitionsVersion.get())(ResolvedFile(cached.occurrences, cached.locals))
   }
 
-  def cacheParse(path: os.Path, stamp: (Long, Long), resolved: ResolvedFile): Unit = {
+  def cacheParse(path: os.Path, stamp: (Long, Long), version: Long, resolved: ResolvedFile): Unit = {
     if (sourceParseCache.size() >= maxSourceParseCacheEntries) sourceParseCache.clear()
-    sourceParseCache.put(path, SourceParseCacheEntry(stamp, resolved.occurrences, resolved.locals))
+    sourceParseCache.put(path, SourceParseCacheEntry(stamp, version, resolved.occurrences, resolved.locals))
   }
 
   def remove(path: os.Path): Unit = {
     openFiles.remove(path)
     sources.remove(path)
     diskStamps.remove(path)
+    bufferVersions.remove(path)
+    definitionStamps.remove(path)
     sourceParseCache.remove(path)
   }
 }

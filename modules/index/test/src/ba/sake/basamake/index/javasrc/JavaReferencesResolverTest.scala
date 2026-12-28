@@ -139,9 +139,7 @@ class JavaReferencesResolverTest extends FunSuite {
     st.add(defn("pkg/Foo#f.", "f", isType = false))
     val code = """package pkg; class Test { int m(Foo obj) { return obj.f; } }"""
     val rf = resolveWith(st, code)
-    // v1: chained field access not fully resolved without type tracking
-    // obj resolves to param, but we can't know its type to resolve .f
-    assertHasOccurrence(rf, "")
+    assertHasOccurrence(rf, "pkg/Foo#f.") // via the declared type of obj
   }
 
   // ── R.8 local var defs in method body ────────────────────────
@@ -193,26 +191,24 @@ class JavaReferencesResolverTest extends FunSuite {
 
   // ── R.13 method called on resolved qual ─────────────────────
 
-  test("R.13 method called on resolved qual — v1 chained call unresolved") {
+  test("R.13 method called on a param resolves via its declared type") {
     val st = new InMemorySymbolTable
     st.add(defn("pkg/Obj#", "Obj", isType = true))
     st.add(defn("pkg/Obj#method().", "method", isType = false))
     val code = """package pkg; class Test { void m(Obj obj) { obj.method(); } }"""
     val rf = resolveWith(st, code)
-    // v1: chained method call not resolved, expect unresolved for method name
-    assertHasOccurrence(rf, "")
+    assertHasOccurrence(rf, "pkg/Obj#method().")
   }
 
   // ── R.14 record accessor call ───────────────────────────────
 
-  test("R.14 record accessor call — v1 chained call unresolved") {
+  test("R.14 record accessor call on a param") {
     val st = new InMemorySymbolTable
     st.add(defn("pkg/R#", "R", isType = true))
     st.add(defn("pkg/R#x().", "x", isType = false))
     val code = """package pkg; class Test { int m(R r) { return r.x(); } }"""
     val rf = resolveWith(st, code)
-    // v1 non-goal: chained call not resolved
-    assertHasOccurrence(rf, "")
+    assertHasOccurrence(rf, "pkg/R#x().")
   }
 
   // ── R.15 ref to nested class ─────────────────────────────────

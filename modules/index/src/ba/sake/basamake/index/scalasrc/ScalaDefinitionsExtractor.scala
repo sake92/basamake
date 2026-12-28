@@ -12,93 +12,82 @@ import ba.sake.basamake.index.{SymbolTable, SymbolDefinition, SymbolUtils}
 class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging {
 
   /** Entry point from file-system scan: filename + InputStream (parsed as a
-    * stream — no intermediate String of the file content). */
-  def extract(name: String, is: InputStream, path: os.Path): Unit =
+    * stream — no intermediate String of the file content).
+    * @return false when the source has syntax errors */
+  def extract(name: String, is: InputStream, path: os.Path): Boolean =
     extractParsed(name, path)(ScalaParseUtils.parseSourceStream(name, is))
 
   /** Test-friendly entry point: filename + source string. */
-  def extractFromContent(fileName: String, content: String, path: os.Path): Unit =
+  def extractFromContent(fileName: String, content: String, path: os.Path): Boolean =
     extractParsed(fileName, path)(ScalaParseUtils.parseSource(fileName, content))
 
-  private def extractParsed(fileName: String, path: os.Path)(parse: => Either[String, Source]): Unit =
+  private def extractParsed(fileName: String, path: os.Path)(parse: => Either[String, Source]): Boolean =
     try {
       currentPath = path
       require(fileName.nonEmpty, "fileName must be non-empty — Scala 3 wraps top-level defs under `<basename>$package.` (`.sbt` under `<basename>.`) and needs the filename to compute it")
       parse match {
         case Right(src) =>
           extractInternal(fileName, src)
+          true
         case Left(err) =>
           logger.error(s"Failed to parse Scala source '${path}': ${err}")
+          false
       }
     } catch {
       case NonFatal(e) =>
         // One unhandled tree shape must never abort workspace indexing — log
         // (MatchError's message names the tree class) and continue.
         logger.warn(s"Failed to extract definitions from ${path}: ${e.getClass.getSimpleName}: ${e.getMessage}")
+        false
     }
 
   // ── main traversal ───────────────────────────────────────────
 
   private var currentPath: os.Path = uninitialized
 
+  private var currentFileName: String = ""
+  /** `X$package.` wrappers that received at least one definition. */
+  private val usedWrappers = mutable.LinkedHashSet.empty[String]
+
   private def extractInternal(fileName: String, src: Source): Unit = {
     val ovl = mutable.Map.empty[(String, String), Int]
-    topLevelPkgOwner = extractPackageOwner(src.stats)
-    val wrapper = computeWrapper(fileName, topLevelPkgOwner)
-    wrapperUsed = false
-    extractStats(src.stats, "_empty_/", ovl, wrapper)
-    if (wrapperUsed) wrapper.foreach { w =>
+    currentFileName = fileName
+    usedWrappers.clear()
+    extractStats(src.stats, "_empty_/", ovl)
+    usedWrappers.foreach { w =>
       val shortName = w.split('/').last.stripSuffix(".")
       addSymbol(w, shortName, isType = false, Position.None)
     }
   }
-
-  // ── package owner extraction ─────────────────────────────────
-
-  private def extractPackageOwner(stats: List[Stat]): String = {
-    stats.collectFirst {
-      case p: Pkg =>
-        SymbolUtils.packageOwner(p.ref.toString.split('.').toList)
-      case po: Pkg.Object =>
-        SymbolUtils.packageOwner(List(po.name.value))
-    }.getOrElse(SymbolUtils.packageOwner(Nil))
-  }
-
-  // ── top-level wrapper for Scala 3 X$package. / package$package. / sbt build objects ──
-
-  private def computeWrapper(fileName: String, pkgOwner: String): Option[String] =
-    ScalaParseUtils.computeWrapper(fileName, pkgOwner)
 
   // ── stat extraction ──────────────────────────────────────────
 
   private def extractStats(
     stats: List[Stat],
     owner: String,
-    ovl: mutable.Map[(String, String), Int],
-    wrapper: Option[String]
+    ovl: mutable.Map[(String, String), Int]
   ): Unit = {
-    stats.foreach(extractStat(_, owner, ovl, wrapper))
+    stats.foreach(extractStat(_, owner, ovl))
   }
 
   private def extractStat(
     stat: Stat,
     owner: String,
-    ovl: mutable.Map[(String, String), Int],
-    wrapper: Option[String]
+    ovl: mutable.Map[(String, String), Int]
   ): Unit = {
     stat match {
       // ── package ───────────────────────────────────────────────
       case p: Pkg =>
         val segs = p.ref.toString.split('.').toList
         val newOwner = ExtractorShared.mkPackageOwner(owner, segs)
-        extractStats(p.body, newOwner, ovl, wrapper)
+        extractStats(p.body, newOwner, ovl)
 
       // ── package object ────────────────────────────────────────
       case po: Pkg.Object =>
         val pkgOwner = ExtractorShared.mkPackageOwnerForPkgObj(owner, po.name.value)
         val pkgObjOwner = SymbolUtils.termSymbol(pkgOwner, "package")
         addSymbol(pkgObjOwner, "package", isType = false, po.name.pos)
-        extractStats(po.templ.stats, pkgObjOwner, ovl, None)
+        extractStats(po.templ.stats, pkgObjOwner, ovl)
 
       // ── class ─────────────────────────────────────────────────
       case c: Defn.Class =>
@@ -108,7 +97,7 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
         val ctorSym = SymbolUtils.constructorSymbol(sym, bumpOvl(ovl, sym, "<init>"))
         addSymbol(ctorSym, "<init>", isType = false, c.name.pos) // stand-in: class name position
         emitCtorParams(ctorSym, c.ctor.paramss)
-        emitCtorFieldAccessors(sym, c.ctor.paramss, c.name.pos)
+        emitCtorFieldAccessors(sym, c.ctor.paramss)
         val isCaseClass = c.mods.exists(_.isInstanceOf[Mod.Case])
         if (isCaseClass)
           emitCaseClassSynthetics(owner, c.name.value, c.ctor.paramss,
@@ -125,11 +114,11 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
         // shape). A top-level implicit class's conversion method is owned by the
         // file's `X$package.` wrapper, exactly like any other top-level def.
         if (c.mods.exists(_.isInstanceOf[Mod.Implicit])) {
-          val effectiveOwner = ifWrapperOwner(owner, wrapper)
+          val effectiveOwner = ifWrapperOwner(owner)
           val convIdx = bumpOvl(ovl, effectiveOwner, c.name.value)
           addSymbol(SymbolUtils.methodSymbol(effectiveOwner, c.name.value, convIdx), c.name.value, isType = false, c.name.pos)
         }
-        extractStats(c.templ.stats, sym, ovl, None)
+        extractStats(c.templ.stats, sym, ovl)
 
       // ── trait ─────────────────────────────────────────────────
       case t: Defn.Trait =>
@@ -140,15 +129,18 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
         // index must hold it alongside the type (usage sites use `Trait#`).
         addSymbol(SymbolUtils.termSymbol(owner, t.name.value), t.name.value, isType = false, t.name.pos)
         val ctorIdx = bumpOvl(ovl, sym, "<init>")
-        addSymbol(SymbolUtils.constructorSymbol(sym, ctorIdx), "<init>", isType = false, t.name.pos)
+        val ctorSym = SymbolUtils.constructorSymbol(sym, ctorIdx)
+        addSymbol(ctorSym, "<init>", isType = false, t.name.pos)
+        emitParams(ctorSym, t.ctor.paramss)
+        emitCtorFieldAccessors(sym, t.ctor.paramss)
         emitTypeParams(sym, t.tparams)
-        extractStats(t.templ.stats, sym, ovl, None)
+        extractStats(t.templ.stats, sym, ovl)
 
       // ── object ────────────────────────────────────────────────
       case o: Defn.Object =>
         val sym = SymbolUtils.termSymbol(owner, o.name.value)
         addSymbol(sym, o.name.value, isType = false, o.name.pos)
-        extractStats(o.templ.stats, sym, ovl, None)
+        extractStats(o.templ.stats, sym, ovl)
 
       // ── enum ──────────────────────────────────────────────────
       case e: Defn.Enum =>
@@ -157,13 +149,30 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
         addSymbol(typeSym, e.name.value, isType = true, e.name.pos)
         addSymbol(termSym, e.name.value, isType = false, e.name.pos)
         val ctorIdx = bumpOvl(ovl, typeSym, "<init>")
-        addSymbol(SymbolUtils.constructorSymbol(typeSym, ctorIdx), "<init>", isType = false, e.name.pos)
+        val ctorSym = SymbolUtils.constructorSymbol(typeSym, ctorIdx)
+        addSymbol(ctorSym, "<init>", isType = false, e.name.pos)
+        emitParams(ctorSym, e.ctor.paramss)
+        emitCtorFieldAccessors(typeSym, e.ctor.paramss)
         emitTypeParams(typeSym, e.tparams)
-        extractStats(e.templ.stats, termSym, ovl, None)
+        // cases live in the companion, all other members in the enum class
+        val (cases, members) = e.templ.stats.partition(s => s.is[Defn.EnumCase] || s.is[Defn.RepeatedEnumCase])
+        extractStats(cases, termSym, ovl)
+        extractStats(members, typeSym, ovl)
 
       // ── enum case (single) ────────────────────────────────────
       case ec: Defn.EnumCase =>
-        addSymbol(SymbolUtils.termSymbol(owner, ec.name.value), ec.name.value, isType = false, ec.name.pos)
+        val name = ec.name.value
+        // a parameterized case is a case class in the enum's companion
+        if (ec.ctor.paramss.nonEmpty || ec.tparams.nonEmpty) {
+          val sym = SymbolUtils.typeSymbol(owner, name)
+          addSymbol(sym, name, isType = true, ec.name.pos)
+          emitTypeParams(sym, ec.tparams)
+          val ctorSym = SymbolUtils.constructorSymbol(sym, bumpOvl(ovl, sym, "<init>"))
+          addSymbol(ctorSym, "<init>", isType = false, ec.name.pos)
+          emitParams(ctorSym, ec.ctor.paramss)
+          emitCtorFieldAccessors(sym, ec.ctor.paramss)
+          emitCaseClassSynthetics(owner, name, ec.ctor.paramss, hasUserCopy = false, ovl, ec.name.pos)
+        } else addSymbol(SymbolUtils.termSymbol(owner, name), name, isType = false, ec.name.pos)
 
       // ── repeated enum case ────────────────────────────────────
       case rec: Defn.RepeatedEnumCase =>
@@ -173,19 +182,19 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
 
       // ── def ───────────────────────────────────────────────────
       case d: Defn.Def =>
-        emitMethod(owner, wrapper, d.name.value, d.paramss, ovl, d.name.pos)
+        emitMethod(owner, d.name.value, d.paramss, ovl, d.name.pos)
 
       // ── abstract decl def ─────────────────────────────────────
       case dd: Decl.Def =>
-        emitMethod(owner, wrapper, dd.name.value, dd.paramss, ovl, dd.name.pos)
+        emitMethod(owner, dd.name.value, dd.paramss, ovl, dd.name.pos)
 
       // ── abstract decl val ─────────────────────────────────────
       case dv: Decl.Val =>
-        emitPatVarTerms(ifWrapperOwner(owner, wrapper), dv.pats)
+        emitPatVarTerms(ifWrapperOwner(owner), dv.pats)
 
       // ── abstract decl var ─────────────────────────────────────
       case dvr: Decl.Var =>
-        emitPatVarTerms(ifWrapperOwner(owner, wrapper), dvr.pats)
+        emitPatVarTerms(ifWrapperOwner(owner), dvr.pats, isVar = true)
 
       // ── secondary constructor ─────────────────────────────────
       case cs: Ctor.Secondary =>
@@ -196,36 +205,45 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
 
       // ── val ───────────────────────────────────────────────────
       case v: Defn.Val =>
-        emitPatVarTerms(ifWrapperOwner(owner, wrapper), v.pats)
+        emitPatVarTerms(ifWrapperOwner(owner), v.pats)
 
       // ── var ───────────────────────────────────────────────────
       case vr: Defn.Var =>
-        emitPatVarTerms(ifWrapperOwner(owner, wrapper), vr.pats)
+        emitPatVarTerms(ifWrapperOwner(owner), vr.pats, isVar = true)
 
       // ── type alias (includes opaque type) ─────────────────────
       case dt: Defn.Type =>
-        val effectiveOwner = ifWrapperOwner(owner, wrapper)
+        val effectiveOwner = ifWrapperOwner(owner)
         addSymbol(SymbolUtils.typeSymbol(effectiveOwner, dt.name.value), dt.name.value, isType = true, dt.name.pos)
+
+      // ── abstract type member ──────────────────────────────────
+      case dt: Decl.Type =>
+        addSymbol(SymbolUtils.typeSymbol(owner, dt.name.value), dt.name.value, isType = true, dt.name.pos)
+
+      // ── abstract given ────────────────────────────────────────
+      case dg: Decl.Given =>
+        if (dg.name.value.nonEmpty)
+          addSymbol(SymbolUtils.termSymbol(owner, dg.name.value), dg.name.value, isType = false, dg.name.pos)
 
       // ── named given ───────────────────────────────────────────
       case g: Defn.Given =>
         if (g.name.value.nonEmpty) {
-          val effectiveOwner = ifWrapperOwner(owner, wrapper)
+          val effectiveOwner = ifWrapperOwner(owner)
           val sym = SymbolUtils.termSymbol(effectiveOwner, g.name.value)
           addSymbol(sym, g.name.value, isType = false, g.name.pos)
-          extractStats(g.templ.stats, sym, ovl, None)
+          extractStats(g.templ.stats, sym, ovl)
         }
 
       // ── named given alias ─────────────────────────────────────
       case ga: Defn.GivenAlias =>
         if (ga.name.value.nonEmpty) {
-          val effectiveOwner = ifWrapperOwner(owner, wrapper)
+          val effectiveOwner = ifWrapperOwner(owner)
           addSymbol(SymbolUtils.termSymbol(effectiveOwner, ga.name.value), ga.name.value, isType = false, ga.name.pos)
         }
 
       // ── extension group ───────────────────────────────────────
       case eg: Defn.ExtensionGroup =>
-        val effectiveOwner = ifWrapperOwner(owner, wrapper)
+        val effectiveOwner = ifWrapperOwner(owner)
         eg.body match {
           case b: Term.Block =>
             b.stats.foreach {
@@ -235,7 +253,7 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
                 addSymbol(methodSym, d.name.value, isType = false, d.name.pos)
                 emitParams(methodSym, eg.paramss)   // extension params
                 emitParams(methodSym, d.paramss)    // method's own params
-              case s => extractStat(s, effectiveOwner, ovl, None)
+              case s => extractStat(s, effectiveOwner, ovl)
             }
           case d: Defn.Def =>
             val idx = bumpOvl(ovl, effectiveOwner, d.name.value)
@@ -243,12 +261,12 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
             addSymbol(methodSym, d.name.value, isType = false, d.name.pos)
             emitParams(methodSym, eg.paramss)
             emitParams(methodSym, d.paramss)
-          case s: Stat => extractStat(s, effectiveOwner, ovl, None)
+          case s: Stat => extractStat(s, effectiveOwner, ovl)
         }
 
       // ── expression blocks that may contain nested definitions ─
       case b: Term.Block =>
-        extractStats(b.stats, owner, ovl, None)
+        extractStats(b.stats, owner, ovl)
 
       case _ => ()
     }
@@ -272,22 +290,10 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
     idx
   }
 
-  private def ifWrapperOwner(owner: String, wrapper: Option[String]): String = {
-    wrapper match {
-      case Some(w) if isTopLevelPackageOwner(owner) =>
-        wrapperUsed = true
-        w
-      case _ => owner
-    }
-  }
-
-  // track top-level package owner for accurate wrapper scoping
-  private var topLevelPkgOwner: String = "_empty_/"
-
-  private var wrapperUsed: Boolean = false
-
-  private def isTopLevelPackageOwner(owner: String): Boolean = {
-    owner == topLevelPkgOwner
+  private def ifWrapperOwner(owner: String): String = {
+    val effective = ExtractorShared.topLevelOwner(owner, currentFileName)
+    if (effective != owner) usedWrappers += effective
+    effective
   }
 
   // ── type parameter emission ──────────────────────────────────
@@ -310,9 +316,9 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
     }}
 
   /** Emits the method symbol (with overload index) and its params. */
-  private def emitMethod(owner: String, wrapper: Option[String], name: String,
+  private def emitMethod(owner: String, name: String,
       paramss: List[List[Term.Param]], ovl: mutable.Map[(String, String), Int], pos: Position): Unit = {
-    val effectiveOwner = ifWrapperOwner(owner, wrapper)
+    val effectiveOwner = ifWrapperOwner(owner)
     val idx = bumpOvl(ovl, effectiveOwner, name)
     val methodSym = SymbolUtils.methodSymbol(effectiveOwner, name, idx)
     addSymbol(methodSym, name, isType = false, pos)
@@ -322,12 +328,11 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
   /** Emit term symbols for Pat.Var bindings under `owner` (skipped when the
     * owner is a method — semanticdb encodes method-body locals as `localN`,
     * so `owner().name.` would never match). */
-  private def emitPatVarTerms(owner: String, pats: List[Pat]): Unit = {
+  private def emitPatVarTerms(owner: String, pats: List[Pat], isVar: Boolean = false): Unit = {
     if (!owner.endsWith(").")) {
-      pats.foreach {
-        case pv: Pat.Var =>
-          addSymbol(SymbolUtils.termSymbol(owner, pv.name.value), pv.name.value, isType = false, pv.name.pos)
-        case _ => ()
+      // incl. destructuring: `val (a, b) = …`, `val Foo(x) = …`
+      pats.flatMap(_.collect { case pv: Pat.Var => pv }).foreach { pv =>
+        addSymbol(ExtractorShared.fieldSymbol(owner, pv.name.value, isVar), pv.name.value, isType = false, pv.name.pos)
       }
     }
   }
@@ -337,12 +342,11 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
   private def emitCtorParams(ctorSym: String, paramss: List[List[Term.Param]]): Unit =
     emitParams(ctorSym, paramss)
 
-  /** Emits `<classSym>.<paramName>.` for each primary-ctor param.
-    * Uses standInPos for the range (enclosing class name position). */
-  private def emitCtorFieldAccessors(classSym: String, paramss: List[List[Term.Param]], standInPos: Position): Unit =
+  /** Emits `<classSym>.<paramName>.` for each primary-ctor param, at the param. */
+  private def emitCtorFieldAccessors(classSym: String, paramss: List[List[Term.Param]]): Unit =
     paramss.foreach { clause => clause.foreach { p =>
       val n = p.name.value
-      if (n.nonEmpty) addSymbol(SymbolUtils.termSymbol(classSym, n), n, isType = false, standInPos) // synthetic → stand-in
+      if (n.nonEmpty) addSymbol(ExtractorShared.fieldSymbol(classSym, n, ExtractorShared.isVarParam(p)), n, isType = false, p.name.pos)
     }}
 
   // ── case class synthetics ────────────────────────────────────

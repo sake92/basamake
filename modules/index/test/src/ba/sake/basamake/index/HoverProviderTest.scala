@@ -73,7 +73,7 @@ class HoverProviderTest extends FunSuite {
       assertEquals(info.defPath.last, "utils.scala")
       assertEquals(info.defLine, 2)
       val md = info.markdown
-      assert(md.contains("**def getMsg(): String**"), s"markdown missing signature: $md")
+      assert(md.contains("```scala\ndef getMsg(): String\n```"), s"markdown missing signature: $md")
       assert(md.contains("Returns a greeting message."), s"markdown missing doc: $md")
       assert(md.contains("— utils.scala:3"), s"markdown missing location footer: $md")
     } finally os.remove.all(root)

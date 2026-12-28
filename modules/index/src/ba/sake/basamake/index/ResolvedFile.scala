@@ -17,11 +17,14 @@ import scala.meta.internal.semanticdb.Range
 final case class ResolvedFile(
     occurrences: Vector[ReferenceOccurrence],
     locals: Vector[SymbolDefinition],
-    complete: Boolean = true
+    complete: Boolean = true,
+    /** False when the source could not be parsed (syntax error while editing). */
+    parsed: Boolean = true
 )
 
 object ResolvedFile {
   val empty: ResolvedFile = ResolvedFile(Vector.empty, Vector.empty)
+  val failed: ResolvedFile = empty.copy(parsed = false)
 }
 
 /** A reference occurrence: a resolved (or unresolved, empty `symbol`) use of a
