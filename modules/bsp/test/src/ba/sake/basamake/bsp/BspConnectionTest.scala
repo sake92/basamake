@@ -39,7 +39,7 @@ class BspConnectionTest extends FunSuite {
   private def emptyScalacOptions = new ScalacOptionsResult(java.util.Collections.emptyList())
 
   private def fakeSpec: BspConnectionSpec =
-    BspConnectionSpec(content = BspDiscoveryFile("fake", List("true")), path = os.pwd, compileTimeoutSec = 2, workspaceRoot = os.pwd)
+    BspConnectionSpec(content = BspDiscoveryFile("fake", List("true")), path = os.pwd, compileTimeoutSec = 2, workspaceRoot = os.pwd, autoCompile = true)
 
   private def noopSink = new BspEvents {
     def onDiagnostics(p: PublishDiagnosticsParams, connId: BspConnectionId): Unit = ()
@@ -539,7 +539,7 @@ class BspConnectionTest extends FunSuite {
     val javaOpts = new JavacOptionsResult(java.util.List.of(
       javacOptionsItem(tid, List("-Xplugin:semanticdb -sourceroot:/java/src -targetroot:/java/semanticdb"))))
     val conn = new BspConnection(
-      spec = BspConnectionSpec(BspDiscoveryFile("fake", List("true")), root / ".bsp/fake.json", workspaceRoot = root),
+      spec = BspConnectionSpec(BspDiscoveryFile("fake", List("true")), root / ".bsp/fake.json", workspaceRoot = root, autoCompile = true),
       spawnFn = () => HandshakeResult(
         new FakeProcess { override def isAlive = true; override def onExit() = CompletableFuture.completedFuture(null) },
         new MockBuildServer,
@@ -568,7 +568,7 @@ class BspConnectionTest extends FunSuite {
       content = BspDiscoveryFile("fake", List("true")),
       path = root / ".bsp/fake.json",
       compileTimeoutSec = 2,
-      workspaceRoot = root
+      workspaceRoot = root, autoCompile = true
     )
     val tid1 = new BuildTargetIdentifier("//m1")
     val tid2 = new BuildTargetIdentifier("//m2")
@@ -639,7 +639,7 @@ class BspConnectionTest extends FunSuite {
         content = BspDiscoveryFile("fake", List("true")),
         path = root / ".bsp/fake.json",
         compileTimeoutSec = 2,
-        workspaceRoot = root
+        workspaceRoot = root, autoCompile = true
       )
       val tid1 = new BuildTargetIdentifier("//m1")
       val tid2 = new BuildTargetIdentifier("//m2")
@@ -741,7 +741,7 @@ class BspConnectionTest extends FunSuite {
         content = BspDiscoveryFile("fake", List("true")),
         path = root / ".bsp/fake.json",
         compileTimeoutSec = 2,
-        workspaceRoot = root
+        workspaceRoot = root, autoCompile = true
       )
       val tid = new BuildTargetIdentifier("//m1")
       // pre-write data.json with deps (as a previous session would have)
@@ -791,7 +791,7 @@ class BspConnectionTest extends FunSuite {
         content = BspDiscoveryFile("fake", List("true")),
         path = root / ".bsp/fake.json",
         compileTimeoutSec = 2,
-        workspaceRoot = root
+        workspaceRoot = root, autoCompile = true
       )
       val tid = new BuildTargetIdentifier("//m1")
       val capturedDeps = new java.util.concurrent.CopyOnWriteArrayList[Map[BuildTargetIdentifier, List[os.Path]]]()
@@ -841,7 +841,7 @@ class BspConnectionTest extends FunSuite {
         content = BspDiscoveryFile("fake", List("true")),
         path = root / ".bsp/fake.json",
         compileTimeoutSec = 2,
-        workspaceRoot = root
+        workspaceRoot = root, autoCompile = true
       )
       val tid = new BuildTargetIdentifier("//m1")
       val capturedDeps = new java.util.concurrent.CopyOnWriteArrayList[Map[BuildTargetIdentifier, List[os.Path]]]()

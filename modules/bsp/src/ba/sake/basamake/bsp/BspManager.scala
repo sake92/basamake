@@ -58,9 +58,7 @@ class BspManager (
       try {
         configState = BasamakeConfig.load(workspaceRoot)
         connections.values().asScala.foreach { conn =>
-          val enabled = configState.bspOverrides.find(_.bspFile == relativeBspPath(conn.spec.path))
-            .flatMap(_.autoCompile).getOrElse(true)
-          conn.setAutoCompile(enabled)
+          conn.setAutoCompile(savedAutoCompile(conn).getOrElse(BspOverride.defaultAutoCompile))
         }
       } finally { stateLock.unlock() }
     },
@@ -111,7 +109,7 @@ class BspManager (
     val connOpt = router.route(uri).flatMap(id => Option(connections.get(id)))
     connOpt match {
       case Some(conn) =>
-        if (!imported.contains(conn)) {
+        if (!imported.contains(conn) && !importWithSavedMode(conn)) {
           if (compile) importCompileUris.computeIfAbsent(conn, _ => ConcurrentHashMap.newKeySet[String]()).add(uri)
           offerImport(conn, uri)
           return
@@ -131,6 +129,33 @@ class BspManager (
     }
   }
 
+  private def savedAutoCompile(conn: BspConnection): Option[Boolean] =
+    configState.bspOverrides.find(_.bspFile == relativeBspPath(conn.spec.path)).flatMap(_.autoCompile)
+
+  /** A mode saved in config (an earlier session's choice or a manual edit)
+    * imports the build without asking. Runs on the first editor event rather
+    * than at attach, so filesystem changes alone still never start a build. */
+  private def importWithSavedMode(conn: BspConnection): Boolean = {
+    if (savedAutoCompile(conn).isEmpty) return false
+    stateLock.lock()
+    val approved = try {
+      val current = connections.get(BspConnectionId(conn.spec.path.toString))
+      val saved = savedAutoCompile(conn)
+      if (shuttingDown.get() || current != conn || saved.isEmpty) false
+      else {
+        saved.foreach(conn.setAutoCompile)
+        importOffered.add(conn)
+        imported.add(conn)
+        // config was edited while the prompt was open — its answer is moot
+        Option(pendingImports.remove(conn)).foreach(_.cancel(true))
+        true
+      }
+    } finally { stateLock.unlock() }
+    // compiles queued behind that prompt
+    if (approved) Option(importCompileUris.remove(conn)).foreach(_.asScala.foreach(poke(_, compile = true)))
+    approved
+  }
+
   private def offerImport(conn: BspConnection, uri: String): Unit = {
     if (!importOffered.add(conn)) return
     val compileOnChange = new org.eclipse.lsp4j.MessageActionItem("Compile on change")
@@ -139,7 +164,7 @@ class BspManager (
     request.setType(org.eclipse.lsp4j.MessageType.Info)
     val bspFile = relativeBspPath(conn.spec.path)
     request.setMessage(s"Import ${conn.spec.content.name} build ($bspFile)? Choose when Basamake compiles.")
-    request.setActions(java.util.List.of(compileOnChange, externalCompile))
+    request.setActions(java.util.List.of(externalCompile, compileOnChange))
     client.foreach { c =>
       stateLock.lock()
       try {
@@ -173,11 +198,12 @@ class BspManager (
     }
   }
 
+  /** Applies an explicit user choice; it wins over a previously saved mode. */
   private def selectImportMode(conn: BspConnection, autoCompile: Boolean): Unit = {
     stateLock.lock()
     try {
       val current = connections.get(BspConnectionId(conn.spec.path.toString))
-      if (!shuttingDown.get() && current == conn && !imported.contains(conn)) {
+      if (!shuttingDown.get() && current == conn) {
         val bspFile = relativeBspPath(conn.spec.path)
         if (BasamakeConfig.setBspAutoCompile(workspaceRoot, bspFile, autoCompile)) {
           configState = BasamakeConfig.load(workspaceRoot)
@@ -555,7 +581,7 @@ class BspManager (
           val merged = spec.copy(
             compileTimeoutSec = ov.compileTimeoutSec.getOrElse(spec.compileTimeoutSec),
             handshakeTimeoutSec = ov.handshakeTimeoutSec.getOrElse(spec.handshakeTimeoutSec),
-            autoCompile = ov.autoCompile.getOrElse(true)
+            autoCompile = ov.autoCompile.getOrElse(BspOverride.defaultAutoCompile)
           )
           logger.debug(s"Override applied for $relPath: compileTimeoutSec=${merged.compileTimeoutSec}, handshakeTimeoutSec=${merged.handshakeTimeoutSec}")
           Some(merged)

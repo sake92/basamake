@@ -26,13 +26,14 @@ No build server is started yet — discovery is read-only.
 ## Lazy connections
 
 BSP processes stay stopped until you choose an import mode. The first editor message
-targeting a build's files opens a prompt with **Compile on change** and
-**Don't compile on change**. Both modes connect BSP for target metadata and navigation;
-the second leaves compilation to your build tool. The choice is saved as `autoCompile`
-for that connection in `.basamake/config.json`.
+targeting a build's files opens a prompt with **Don't compile on change** (the default)
+and **Compile on change**. Both modes connect BSP for target metadata and navigation;
+the first leaves compilation to your build tool. The choice is saved as `autoCompile`
+for that connection in `.basamake/config.json`. Later sessions reuse it without asking:
+the build connects on the first editor message.
 
-Each build server is offered once per session. Dismissing the prompt leaves it stopped
-until the workspace is reloaded. Filesystem changes alone never start an unimported build.
+Until you choose, each build server is offered once per session. Dismissing the prompt
+leaves it stopped until the workspace is reloaded. Filesystem changes alone never start an unimported build.
 Once imported, requests arriving while the server spawns are queued and drained when it is up.
 
 A failed spawn is not fatal: every user action is a fresh attempt, and a crashed server is

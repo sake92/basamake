@@ -253,7 +253,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
         val request = new ShowMessageRequestParams()
         request.setType(MessageType.Info)
         request.setMessage(s"No BSP configuration found for this ${tool.displayName} project. Install BSP support and import the build?")
-        request.setActions(java.util.List.of(compileOnChange, externalCompile, never))
+        request.setActions(java.util.List.of(externalCompile, compileOnChange, never))
         client.foreach { lspClient =>
           try {
             lspClient.showMessageRequest(request).thenAccept { choice =>

@@ -39,8 +39,8 @@ class BspImportTest extends FunSuite {
       val pokes = (1 to 10).map(_ => Thread.ofVirtual().start(() => manager.poke(uri, compile = true)))
       pokes.foreach(_.join(5000))
       assertEquals(client.requests.size(), 1)
-      assertEquals(client.requests.get(0).getActions.get(0).getTitle, "Compile on change")
-      assertEquals(client.requests.get(0).getActions.get(1).getTitle, "Don't compile on change")
+      assertEquals(client.requests.get(0).getActions.get(0).getTitle, "Don't compile on change")
+      assertEquals(client.requests.get(0).getActions.get(1).getTitle, "Compile on change")
       assert(!os.exists(root / "requests.txt"), "pending import cannot start BSP")
       client.response.complete(null)
       manager.poke(uri, compile = false)
@@ -93,6 +93,47 @@ class BspImportTest extends FunSuite {
         manager.shutdown()
         os.remove.all(root)
       }
+    }
+  }
+
+  for (saved <- List(true, false)) {
+    test(s"saved autoCompile=$saved imports on the first editor event without asking") {
+      val root = fixture()
+      assert(BasamakeConfig.setBspAutoCompile(root, ".bsp/fake.json", saved))
+      val client = new CapturingLanguageClient
+      val manager = BspManagerTestSupport.managerFor(root, client)
+      val uri = (root / "Main.scala").toNIO.toUri.toString
+      try {
+        manager.onWatchedFilesChanged(Nil, Nil, List(uri))
+        Thread.sleep(200)
+        assert(!os.exists(root / "requests.txt"), "filesystem changes alone must not start BSP")
+        manager.poke(uri, compile = true)
+        awaitCondition("saved mode connects") {
+          client.logged.stream().anyMatch(_.getMessage.startsWith("Connected to"))
+        }
+        assertEquals(client.requests.size(), 0)
+        assertEquals(BasamakeConfig.load(root).bspOverrides.head.autoCompile, Some(saved))
+      } finally {
+        manager.shutdown()
+        os.remove.all(root)
+      }
+    }
+  }
+
+  test("an install choice overrides a mode saved earlier") {
+    val root = fixture()
+    assert(BasamakeConfig.setBspAutoCompile(root, ".bsp/fake.json", true))
+    val client = new CapturingLanguageClient
+    val manager = BspManagerTestSupport.managerFor(root, client)
+    val uri = (root / "Main.scala").toNIO.toUri.toString
+    try {
+      manager.poke(uri, compile = false)
+      assert(manager.importInstalledBuild(uri, autoCompile = false))
+      assertEquals(BasamakeConfig.load(root).bspOverrides.head.autoCompile, Some(false))
+      assertEquals(client.requests.size(), 0)
+    } finally {
+      manager.shutdown()
+      os.remove.all(root)
     }
   }
 
