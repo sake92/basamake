@@ -1,10 +1,11 @@
 package ba.sake.basamake.util
 
+import ba.sake.basamake.RepoRoot
 import munit.FunSuite
 
 class WorkspaceRelativeLayoutTest extends FunSuite {
 
-  private val workspace = os.pwd / "tmp" / "my ws (1)"
+  private val workspace = RepoRoot.path / "tmp" / "my ws (1)"
   private val layout = WorkspaceRelativeLayout(workspace)
   private val uriRoot = workspace.toNIO.toUri.toString.stripSuffix("/")
 

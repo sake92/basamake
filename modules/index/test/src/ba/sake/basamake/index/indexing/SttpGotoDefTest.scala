@@ -1,5 +1,6 @@
 package ba.sake.basamake.index.indexing
 
+import ba.sake.basamake.RepoRoot
 import munit.FunSuite
 import ba.sake.basamake.index.*
 import DepTestUtils.*
@@ -26,7 +27,7 @@ import scala.meta.internal.semanticdb.{Range => SdbRange, SymbolOccurrence}
 class SttpGotoDefTest extends FunSuite, TestCacheRoot {
 
   private def fixtureJar(name: String): os.Path =
-    os.pwd / "test" / "resources" / "jars" / name
+    RepoRoot.path / "test" / "resources" / "jars" / name
 
   private val sttpClient3Jar = fixtureJar("sttp-client3-core_3-3.11.0-sources.jar")
   private val sttpModelJar = fixtureJar("sttp-model-core_3-1.7.17-sources.jar")

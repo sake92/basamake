@@ -1,5 +1,6 @@
 package ba.sake.basamake.lsp
 
+import ba.sake.basamake.RepoRoot
 import munit.FunSuite
 import org.eclipse.lsp4j.DiagnosticSeverity
 import scala.jdk.CollectionConverters.*
@@ -101,7 +102,7 @@ class LspIntegrationTest extends FunSuite {
 
       writeConfig(true)
       Thread.sleep(1000) // allow the real config watcher to apply the live setting
-      client.replaceAndSave("Main.scala", os.read(os.pwd / "test" / "resources" / "projects" / "simple" / "Main.scala"))
+      client.replaceAndSave("Main.scala", os.read(RepoRoot.path / "test" / "resources" / "projects" / "simple" / "Main.scala"))
       client.awaitDiagnostics("Main.scala", _.isEmpty, timeoutSec = ColdStartTimeoutSec, minPublishCount = 1)
       client.awaitUntil(ColdStartTimeoutSec, pollMs = 100) {
         client.loggedMessages.exists(_.getMessage.startsWith("Compiled"))

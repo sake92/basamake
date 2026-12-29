@@ -1,5 +1,6 @@
 package ba.sake.basamake.index.indexing
 
+import ba.sake.basamake.RepoRoot
 import munit.FunSuite
 import ba.sake.basamake.index.*
 import DepTestUtils.*
@@ -17,7 +18,7 @@ class DepsGotoDefMatrixTest extends FunSuite, TestCacheRoot {
     scala.concurrent.duration.Duration(300, "s")
 
   private def fixtureJar(name: String): os.Path =
-    os.pwd / "test" / "resources" / "jars" / name
+    RepoRoot.path / "test" / "resources" / "jars" / name
 
   private val catsCore    = fixtureJar("cats-core_3-2.13.0-sources.jar")
   private val catsKernel  = fixtureJar("cats-kernel_3-2.13.0-sources.jar")

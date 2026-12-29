@@ -1,5 +1,6 @@
 package ba.sake.basamake.index
 
+import ba.sake.basamake.RepoRoot
 import munit.FunSuite
 import scala.meta.internal.semanticdb.Range
 import ba.sake.basamake.index.indexing.{WorkspaceIndex, TestFixture, SemanticdbFixture, SemanticdbDirs}
@@ -57,7 +58,7 @@ class HoverProviderTest extends FunSuite {
   // ── scala hover ──────────────────────────────────────────────
 
   test("hover on reference shows signature + doc + location") {
-    val root = os.pwd / "tmp" / s"hover-scala-ref-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"hover-scala-ref-${System.currentTimeMillis()}"
     try {
       writeFixture(root)
       val provider = freshProvider(root)
@@ -80,7 +81,7 @@ class HoverProviderTest extends FunSuite {
   }
 
   test("hover on def site works") {
-    val root = os.pwd / "tmp" / s"hover-scala-defsite-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"hover-scala-defsite-${System.currentTimeMillis()}"
     try {
       writeFixture(root)
       val provider = freshProvider(root)
@@ -94,7 +95,7 @@ class HoverProviderTest extends FunSuite {
   }
 
   test("hover on object name shows object signature") {
-    val root = os.pwd / "tmp" / s"hover-scala-object-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"hover-scala-object-${System.currentTimeMillis()}"
     try {
       writeFixture(root)
       val provider = freshProvider(root)
@@ -108,7 +109,7 @@ class HoverProviderTest extends FunSuite {
   }
 
   test("hover on unresolved position returns None") {
-    val root = os.pwd / "tmp" / s"hover-scala-none-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"hover-scala-none-${System.currentTimeMillis()}"
     try {
       writeFixture(root)
       val provider = freshProvider(root)
@@ -121,7 +122,7 @@ class HoverProviderTest extends FunSuite {
   }
 
   test("cache is invalidated when the def file changes") {
-    val root = os.pwd / "tmp" / s"hover-cache-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"hover-cache-${System.currentTimeMillis()}"
     try {
       writeFixture(root)
       val provider = freshProvider(root)
@@ -147,7 +148,7 @@ class HoverProviderTest extends FunSuite {
   // ── java hover ───────────────────────────────────────────────
 
   test("hover on java reference shows signature + doc") {
-    val root = os.pwd / "tmp" / s"hover-java-ref-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"hover-java-ref-${System.currentTimeMillis()}"
     try {
       writeFixture(root)
       val provider = freshProvider(root)
@@ -165,7 +166,7 @@ class HoverProviderTest extends FunSuite {
   }
 
   test("hover on java def site works") {
-    val root = os.pwd / "tmp" / s"hover-java-defsite-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"hover-java-defsite-${System.currentTimeMillis()}"
     try {
       writeFixture(root)
       val provider = freshProvider(root)
@@ -181,7 +182,7 @@ class HoverProviderTest extends FunSuite {
   // ── sbt hover ────────────────────────────────────────────────
 
   test("hover on .sbt def goes through the sbt parse dispatch") {
-    val root = os.pwd / "tmp" / s"hover-sbt-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"hover-sbt-${System.currentTimeMillis()}"
     try {
       val buildFile = root / "build.sbt"
       os.makeDir.all(root)
@@ -206,7 +207,7 @@ class HoverProviderTest extends FunSuite {
   // ── fallback ─────────────────────────────────────────────────
 
   test("fallback extracts declaration lines for synthetic symbols") {
-    val root = os.pwd / "tmp" / s"hover-fallback-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"hover-fallback-${System.currentTimeMillis()}"
     try {
       writeFixture(root)
       val provider = freshProvider(root)
