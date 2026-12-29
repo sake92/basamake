@@ -124,6 +124,10 @@ object BspHandshakeFakeServer {
         val result = method match {
           case "build/initialize" => """{"displayName":"fake","version":"1","bspVersion":"2.1.0","capabilities":{}}"""
           case "workspace/buildTargets" => """{"targets":[{"id":{"uri":"file:///test#main"},"tags":[],"languageIds":["scala"],"dependencies":[],"capabilities":{"canCompile":true}}]}"""
+          case "buildTarget/sources" =>
+            val rootUri = log.toAbsolutePath.getParent.toUri
+            s"""{"items":[{"target":{"uri":"file:///test#main"},"sources":[{"uri":"$rootUri","kind":2,"generated":false}]}]}"""
+          case "buildTarget/compile" => """{"statusCode":1}"""
           case _ => """{"items":[]}"""
         }
         val response = s"""{"jsonrpc":"2.0","id":${request.get("id")},"result":$result}""".getBytes(UTF_8)

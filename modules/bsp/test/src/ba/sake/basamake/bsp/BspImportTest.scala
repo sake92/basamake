@@ -120,6 +120,38 @@ class BspImportTest extends FunSuite {
     }
   }
 
+  test("gitignored build outputs do not trigger compiles, real sources do") {
+    val root = fixture()
+    os.makeDir(root / ".git")
+    os.write(root / ".gitignore", ".build/\n")
+    val generated = root / ".build" / "generated" / "Generated.scala"
+    os.write(generated, "object Generated", createFolders = true)
+    assert(BasamakeConfig.setBspAutoCompile(root, ".bsp/fake.json", true))
+    val client = new CapturingLanguageClient
+    val manager = BspManagerTestSupport.managerFor(root, client)
+    val uri = (root / "Main.scala").toNIO.toUri.toString
+    val generatedUri = generated.toNIO.toUri.toString
+    def compiles: Int = os.read.lines(root / "requests.txt").count(_ == "buildTarget/compile")
+    try {
+      manager.poke(uri, compile = true)
+      awaitCondition("initial compile")(os.exists(root / "requests.txt") && compiles > 0)
+      Thread.sleep(1500) // let any follow-up compile of the import settle
+      val before = compiles
+      manager.onWatchedFilesChanged(List(generatedUri), Nil)
+      manager.onWatchedFilesChanged(Nil, Nil, List(generatedUri))
+      client.published.clear()
+      manager.onWatchedFilesChanged(Nil, List(generatedUri))
+      assert(client.published.stream().anyMatch(_.getUri == generatedUri), "deletion still clears diagnostics")
+      Thread.sleep(1500) // well past the compile debounce
+      assertEquals(compiles, before, "build outputs must not feed back into compilation")
+      manager.onWatchedFilesChanged(Nil, Nil, List(generatedUri, uri))
+      awaitCondition("a real source in the same batch still compiles")(compiles > before)
+    } finally {
+      manager.shutdown()
+      os.remove.all(root)
+    }
+  }
+
   test("an install choice overrides a mode saved earlier") {
     val root = fixture()
     assert(BasamakeConfig.setBspAutoCompile(root, ".bsp/fake.json", true))

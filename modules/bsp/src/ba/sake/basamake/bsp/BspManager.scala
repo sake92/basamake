@@ -300,12 +300,14 @@ class BspManager (
     * the per-target debounce coalesces bursts — including didSave + its watcher
     * change event — into one build). Catches renames and edits done outside VS
     * Code's file-operation flow (terminal mv, git checkout, sed), which never
-    * send didRenameFiles or didSave. */
+    * send didRenameFiles or didSave.
+    * Gitignored files never trigger a compile: builds write generated sources into
+    * their output dirs, so compiling on those events would loop forever. */
   def onWatchedFilesChanged(created: List[String], deleted: List[String], changed: List[String] = Nil): Unit = {
     deleted.foreach(clearDiagnostics)
-    val uris = (created ++ deleted ++ changed).filter(isWatchedSource)
+    val uris = (created ++ deleted ++ changed).filter(uri => isWatchedSource(uri) && !isIgnoredInWorkspace(uri))
     if (uris.isEmpty) return
-    logger.info(s"watcher: ${created.size} created, ${deleted.size} deleted, ${changed.size} changed source event(s) — scheduling compile")
+    logger.info(s"watcher: ${uris.size} source event(s), first: ${uris.head} — scheduling compile")
     Thread.ofVirtual().start(() => {
       val firstUriByConn = mutable.Map.empty[BspConnection, String]
       uris.foreach { uri =>
@@ -323,6 +325,13 @@ class BspManager (
   private def isWatchedSource(uri: String): Boolean = {
     val lower = uri.toLowerCase(java.util.Locale.ROOT)
     lower.endsWith(".scala") || lower.endsWith(".java") || lower.endsWith(".sbt")
+  }
+
+  /** WatchFilter also ignores everything outside the workspace; those files keep
+    * triggering compiles, since a build may have source roots there. */
+  private def isIgnoredInWorkspace(uri: String): Boolean = {
+    val path = try os.Path(java.net.URI.create(uri)) catch { case _: Exception => return false }
+    path.startsWith(workspaceRoot) && watchFilter.isIgnored(path)
   }
 
   // ---- BspEvents: diagnostics ----
