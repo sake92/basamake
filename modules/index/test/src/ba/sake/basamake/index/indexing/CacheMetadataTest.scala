@@ -63,4 +63,23 @@ class CacheMetadataTest extends FunSuite {
     val meta = CacheMetadata(src.toString, os.size(src), os.mtime(src), Nil, indexed = true, formatVersion = 0)
     assert(!CacheMetadata.isValid(meta, src))
   }
+
+  test("concurrent saves never publish a half-written file") {
+    val dir = tempDir()
+    val packages = List.tabulate(2000)(i => s"com.example.pkg$i")
+    val meta = CacheMetadata("/some/path.jar", 1L, 2L, packages, indexed = true, CacheMetadata.FormatVersion)
+    CacheMetadata.save(dir, meta)
+    val errors = new java.util.concurrent.ConcurrentLinkedQueue[Throwable]()
+    val writers = List.fill(4)(Thread.ofPlatform().start(() => {
+      try (1 to 200).foreach(_ => CacheMetadata.save(dir, meta))
+      catch { case e: Throwable => errors.add(e) }
+    }))
+    var unreadable = 0
+    while (writers.exists(_.isAlive)) {
+      if (CacheMetadata.load(dir).isEmpty) unreadable += 1
+    }
+    assert(errors.isEmpty, s"save failed: ${errors.peek()}")
+    assertEquals(unreadable, 0)
+    assertEquals(os.list(dir).map(_.last).toList, List(CacheMetadata.FileName), "temp files must be cleaned up")
+  }
 }

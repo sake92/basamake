@@ -41,7 +41,13 @@ jobs:
         run: brew install sake92/tap/deder
       - name: Unit tests
         shell: bash -eo pipefail {0}
-        run: deder exec -t test -m modules-core-test -m modules-index-test -m modules-bsp-test -m modules-lsp-test
+        run: deder exec -t test -m modules-core-test -m modules-index-test -m modules-bsp-test
+      # Separate: these start real scala-cli BSP servers, which can die at startup
+      # when the index tests run scala-cli at the same time on a cold cache.
+      - name: LSP tests
+        if: success() || failure()
+        shell: bash -eo pipefail {0}
+        run: deder exec -t test -m modules-lsp-test
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
         if: success() || failure()

@@ -63,6 +63,16 @@ object SourceJarIndexer extends StrictLogging {
     }
   }
 
+  /** Run `action` unless `fingerprint` is being indexed right now: a running index
+    * wipes the cache dir and writes its own, more accurate metadata. */
+  private[indexing] def unlessIndexing(fingerprint: String)(action: => Unit): Unit = {
+    val lock = indexLocks.computeIfAbsent(fingerprint, _ => new java.util.concurrent.locks.ReentrantLock())
+    if (lock.tryLock()) {
+      try action
+      finally lock.unlock()
+    }
+  }
+
   private def indexLocked(
       source: os.Path,
       fingerprint: String,

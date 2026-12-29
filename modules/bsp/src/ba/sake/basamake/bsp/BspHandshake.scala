@@ -19,6 +19,13 @@ final case class HandshakeResult(
     targets: WorkspaceBuildTargetsResult = new WorkspaceBuildTargetsResult(java.util.Collections.emptyList())
 )
 
+/** The build server process ended before it answered the handshake. */
+final class BuildServerExitedException(exitCode: Int, stderrTail: String, stderrLog: os.Path)
+    extends RuntimeException(
+      s"build server exited with code $exitCode before connecting (see $stderrLog)" +
+        (if (stderrTail.isEmpty) "" else s": $stderrTail")
+    )
+
 object BspHandshake extends StrictLogging {
 
   /** Spawn a BSP process, create a JSON-RPC proxy implementing both BuildServer and
@@ -36,10 +43,22 @@ object BspHandshake extends StrictLogging {
     val dirName = BspConnectionSpec.dirName(bspFile)
     val logDir = bspFile.workspaceRoot / ".basamake" / "bsp" / dirName
     os.makeDir.all(logDir)
-    pb.redirectError(java.lang.ProcessBuilder.Redirect.appendTo((logDir / "stderr.log").toIO))
+    val stderrLog = logDir / "stderr.log"
+    val stderrStart = if (os.exists(stderrLog)) os.size(stderrLog) else 0L // the log is kept across starts
+    pb.redirectError(java.lang.ProcessBuilder.Redirect.appendTo(stderrLog.toIO))
 
     val process = pb.start()
     logger.info(s"BSP process spawned for ${bspFile.path} (pid ${process.pid()})")
+
+    // lsp4j never completes pending requests when the process dies, so without this
+    // a build server that crashes at startup would block until the timeout.
+    val exited = process.onExit()
+    def await[T](response: java.util.concurrent.CompletableFuture[T]): T = {
+      java.util.concurrent.CompletableFuture.anyOf(response, exited)
+        .get(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+      if (response.isDone) response.get()
+      else throw new BuildServerExitedException(process.exitValue(), stderrTail(stderrLog, stderrStart), stderrLog)
+    }
 
     // Brief pause: give the BSP process time to start its internal server
     // (e.g. deder-bsp starts a background Deder server, needs a moment).
@@ -70,14 +89,14 @@ object BspHandshake extends StrictLogging {
       )
 
       logger.debug("Sending buildInitialize...")
-      remoteProxy.buildInitialize(initParams).get(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+      await(remoteProxy.buildInitialize(initParams))
       logger.debug("buildInitialize OK")
 
       remoteProxy.onBuildInitialized()
       logger.debug("onBuildInitialized sent")
 
       logger.debug("Requesting workspaceBuildTargets...")
-      val targetsResult = remoteProxy.workspaceBuildTargets().get(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+      val targetsResult = await(remoteProxy.workspaceBuildTargets())
       val targetIds = targetsResult.getTargets.asScala.map(_.getId).toList
       // sbt's Scala-only BSP does not answer javacOptions, even with MethodNotFound.
       // Query each language extension only for targets advertising that language.
@@ -95,19 +114,19 @@ object BspHandshake extends StrictLogging {
       val dependencySourcesParams = new DependencySourcesParams(targetIds.asJava)
       val depSourcesFuture = remoteProxy.buildTargetDependencySources(dependencySourcesParams)
 
-      val sourcesResult = sourcesFuture.get(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+      val sourcesResult = await(sourcesFuture)
       logger.debug("buildTargetSources OK")
 
-      val dependencySourcesResult = depSourcesFuture.get(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+      val dependencySourcesResult = await(depSourcesFuture)
       logger.debug("buildTargetDependencySources OK")
 
       // Query language-specific options for SemanticDB target dirs. Either
       // extension can be unsupported; source-only indexing remains available.
       logger.debug("Requesting buildTargetScalacOptions...")
       val scalacOptionsResult = if (scalaTargets.isEmpty) new ScalacOptionsResult(java.util.Collections.emptyList()) else try {
-        remoteProxy.buildTargetScalacOptions(new ScalacOptionsParams(scalaTargets.asJava))
-          .get(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+        await(remoteProxy.buildTargetScalacOptions(new ScalacOptionsParams(scalaTargets.asJava)))
       } catch {
+        case e: BuildServerExitedException => throw e
         case e: Exception =>
           logger.debug(s"buildTargetScalacOptions failed (${e.getMessage}), continuing without scalacOptions")
           new ScalacOptionsResult(java.util.Collections.emptyList())
@@ -116,9 +135,9 @@ object BspHandshake extends StrictLogging {
 
       logger.debug("Requesting buildTargetJavacOptions...")
       val javacOptionsResult = if (javaTargets.isEmpty) new JavacOptionsResult(java.util.Collections.emptyList()) else try {
-        remoteProxy.buildTargetJavacOptions(new JavacOptionsParams(javaTargets.asJava))
-          .get(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+        await(remoteProxy.buildTargetJavacOptions(new JavacOptionsParams(javaTargets.asJava)))
       } catch {
+        case e: BuildServerExitedException => throw e
         case e: Exception =>
           logger.debug(s"buildTargetJavacOptions failed (${e.getMessage}), continuing without javacOptions")
           new JavacOptionsResult(java.util.Collections.emptyList())
@@ -133,6 +152,18 @@ object BspHandshake extends StrictLogging {
         val bspFileRel = try bspFile.path.relativeTo(bspFile.workspaceRoot).toString
           catch { case _: Exception => bspFile.path.toString }
         throw new RuntimeException(BspHandshake.describeHandshakeFailure(e, timeoutSec, logDir, bspFileRel), e)
+    }
+  }
+
+  /** The last lines a build server wrote to its stderr log since `start` (bytes). */
+  private def stderrTail(log: os.Path, start: Long): String = {
+    try {
+      val size = os.size(log)
+      val from = math.max(start, size - 8192)
+      os.read(log, offset = from, count = (size - from).toInt)
+        .linesIterator.filterNot(_.isBlank).toList.takeRight(5).mkString("\n")
+    } catch {
+      case _: Exception => ""
     }
   }
 
