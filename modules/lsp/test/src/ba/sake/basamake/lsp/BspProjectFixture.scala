@@ -4,8 +4,8 @@ package ba.sake.basamake.lsp
   * .bsp config via `scala-cli setup-ide` (Basamake discovers it with its own
   * BspDiscovery) AND writes a .basamake/config.json that disables JDK eager
   * indexing and points the dep cache INSIDE the tmp copy (depsCacheRoot is
-  * workspace-relative — everything is removed by os.remove.all(root)).
-  * Caller cleans up with os.remove.all(root). */
+  * workspace-relative — everything is removed by remove(root)).
+  * Caller cleans up with remove(root). */
 object BspProjectFixture {
 
   /** Single-BSP workspace: one .bsp at the fixture root. */
@@ -62,4 +62,23 @@ object BspProjectFixture {
 
   private def sanitize(name: String): String =
     name.replaceAll("[^a-zA-Z0-9_-]", "-").take(60)
+
+  /** scala-cli can still be writing to .scala-build while it exits, so a failed delete is retried. */
+  @annotation.tailrec
+  def remove(root: os.Path, attempts: Int = 20): Unit = {
+    val failure =
+      try {
+        os.remove.all(root)
+        None
+      } catch {
+        case e: java.nio.file.FileSystemException => Some(e)
+      }
+    failure match {
+      case Some(e) if attempts <= 1 => throw e
+      case Some(_) =>
+        Thread.sleep(100)
+        remove(root, attempts - 1)
+      case None => ()
+    }
+  }
 }
