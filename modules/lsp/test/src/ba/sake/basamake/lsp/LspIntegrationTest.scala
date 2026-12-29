@@ -49,7 +49,7 @@ class LspIntegrationTest extends FunSuite {
       assert(!os.exists(root / ".basamake" / "bsp"), "no BSP process or handshake metadata before import")
     } finally {
       client.close()
-      os.remove.all(root)
+      BspProjectFixture.remove(root)
     }
   }
 
@@ -109,7 +109,7 @@ class LspIntegrationTest extends FunSuite {
       assertEquals(client.loggedMessages.count(_.getMessage.startsWith("Connected to")), 1, "toggle preserves the BSP process")
     } finally {
       client.close()
-      os.remove.all(root)
+      BspProjectFixture.remove(root)
     }
   }
 
@@ -140,7 +140,7 @@ class LspIntegrationTest extends FunSuite {
       client.printTimings()
     } finally {
       client.close()
-      os.remove.all(root)
+      BspProjectFixture.remove(root)
     }
   }
 
@@ -188,7 +188,7 @@ class LspIntegrationTest extends FunSuite {
       client.printTimings()
     } finally {
       client.close()
-      os.remove.all(root)
+      BspProjectFixture.remove(root)
     }
   }
 
@@ -211,7 +211,7 @@ class LspIntegrationTest extends FunSuite {
       assert(labels.exists(_.startsWith("message")), s"expected message completion, got: $labels")
     } finally {
       client.close()
-      os.remove.all(root)
+      BspProjectFixture.remove(root)
     }
   }
 
@@ -239,7 +239,7 @@ class LspIntegrationTest extends FunSuite {
       client.printTimings()
     } finally {
       client.close()
-      os.remove.all(root)
+      BspProjectFixture.remove(root)
     }
   }
 
@@ -292,7 +292,7 @@ class LspIntegrationTest extends FunSuite {
       client.printTimings()
     } finally {
       client.close()
-      os.remove.all(root)
+      BspProjectFixture.remove(root)
     }
   }
 
@@ -323,7 +323,7 @@ class LspIntegrationTest extends FunSuite {
       client.printTimings()
     } finally {
       client.close() // also verifies the respawned BSP is killed at shutdown
-      os.remove.all(root)
+      BspProjectFixture.remove(root)
     }
   }
 
@@ -367,7 +367,7 @@ class LspIntegrationTest extends FunSuite {
       client.printTimings()
     } finally {
       client.close() // verifies BOTH scala-cli BSPs are killed at shutdown
-      os.remove.all(root)
+      BspProjectFixture.remove(root)
     }
   }
 }
