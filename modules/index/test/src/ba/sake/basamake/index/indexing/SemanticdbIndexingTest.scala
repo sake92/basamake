@@ -39,6 +39,17 @@ class SemanticdbIndexingTest extends FunSuite {
     } finally os.remove.all(dir)
   }
 
+  test("array members of the Java compiler plugin (`Array#length.`) → complete=true") {
+    val dir = os.temp.dir(prefix = "semdb-array-")
+    try {
+      val semPath = writeSemDoc(dir, "array.semanticdb", List(
+        SymbolOccurrence(symbol = "Array#length.", range = Some(SdbRange(0, 0, 0, 6)), role = SymbolOccurrence.Role.REFERENCE),
+        SymbolOccurrence(symbol = "java/io/PrintStream#println(+8).", range = Some(SdbRange(1, 0, 1, 7)), role = SymbolOccurrence.Role.REFERENCE)
+      ))
+      assert(SemanticdbIndexing.parseOccurrences(semPath, os.pwd / "Main.java").complete)
+    } finally os.remove.all(dir)
+  }
+
   test("partial ref symbols (-Ybest-effort) → complete=false") {
     val dir = os.temp.dir(prefix = "semdb-partial-")
     try {

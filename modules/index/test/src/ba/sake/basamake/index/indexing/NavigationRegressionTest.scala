@@ -292,6 +292,32 @@ class NavigationRegressionTest extends FunSuite {
     }
   }
 
+  test("references are found in files that are not open") {
+    withWorkspace(
+      "Lib.scala" -> "package app\nobject Lib {\n  def go(): Int = 1\n}\ncase class Box(i: Int)\n",
+      "Use.scala" -> "package app\nobject Use {\n  val x = Lib.go()\n  val b = new Box(1)\n}\n",
+      "Use.java" -> "package app;\nclass JUse {\n  Box b;\n}\n",
+      "Unrelated.scala" -> "package other\nobject Lib { def go(): Int = 2 }\nobject O { val y = Lib.go() }\n"
+    ) { ws =>
+      List("Use.scala", "Use.java", "Unrelated.scala").foreach(f => ws.index.onDidClose(ws.file(f)))
+      assertEquals(ws.references("Lib.scala", "object (?<p>Lib)"), Set("Use.scala" -> 2))
+      assertEquals(ws.references("Lib.scala", "def (?<p>go)"), Set("Use.scala" -> 2))
+      assertEquals(ws.references("Lib.scala", "class (?<p>Box)"), Set("Use.scala" -> 3, "Use.java" -> 2))
+      // edited outside the editor, then deleted
+      os.write.over(ws.file("Use.scala"), "package app\nobject Use {\n\n  val x = Lib.go()\n}\n")
+      assertEquals(ws.references("Lib.scala", "def (?<p>go)"), Set("Use.scala" -> 3))
+      os.remove(ws.file("Use.scala"))
+      assertEquals(ws.references("Lib.scala", "def (?<p>go)"), Set.empty)
+    }
+  }
+
+  test("the text prefilter looks for the name a reference is written with") {
+    assertEquals(
+      List("a/B#", "a/B#`<init>`(+1).", "a/B.apply().", "a/B#`x_=`().", "a/b/", "a/B.`my name`().").map(WorkspaceIndex.writtenName),
+      List("B", "B", "B", "x", "b", "my name")
+    )
+  }
+
   test("open files see definitions added to other files") {
     withWorkspace("Main.scala" -> "object Main { val x = Late.value }\n", "Late.scala" -> "object Early\n") { ws =>
       assertEquals(ws.goto("Main.scala", """Late\.(?<p>value)"""), Set.empty)
@@ -374,6 +400,17 @@ class NavigationRegressionTest extends FunSuite {
       assert(table.get("_empty_/A.added().").isDefined)
       assertEquals(index.gotoDefinitions(source, 3, 11).map(_.range.startLine), Vector(2))
       assert(!index.findSymbolsAt(source, 2, 11).contains("_empty_/A.foo()."), "stale ref at its old position")
+
+      // closed files with an outdated semanticdb are searched at their current positions too
+      val other = root / "src" / "Other.scala"
+      os.write(other, "object Other { def y = A.foo }\n")
+      index.onFilesCreated(Set(other))
+      index.onDidOpen(other)
+      index.onDidClose(source)
+      assertEquals(
+        index.references(other, 0, 26, includeDeclaration = false).map(d => (d.path.last, d.range.startLine)).toSet,
+        Set("Other.scala" -> 0, "A.scala" -> 3)
+      )
     } finally os.remove.all(root)
   }
 

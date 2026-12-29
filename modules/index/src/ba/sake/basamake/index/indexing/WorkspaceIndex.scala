@@ -90,11 +90,15 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     * implicit candidate in `IndexedSymbolTable.get`). Dep files get
     * target-scoped candidates (owning jar first, then the union of containing
     * targets' classpaths — see IndexedSymbolTable.candidatesForPath). */
-  private def resolverTableFor(path: os.Path): SymbolTable = depsTable match {
+  private def resolverTableFor(path: os.Path, scan: Option[WorkspaceIndex.ClosedFilesScan] = None): SymbolTable = depsTable match {
     case Some(deps) =>
       val candidates = deps.candidatesForPath(path)
+      def depSymbol(symbol: String) = scan match {
+        case Some(s) => s.depSymbol(symbol)(deps.get(symbol, candidates))
+        case None    => deps.get(symbol, candidates)
+      }
       new SymbolTable {
-        override def get(symbol: String) = symbolTable.get(symbol).orElse(deps.get(symbol, candidates))
+        override def get(symbol: String) = symbolTable.get(symbol).orElse(depSymbol(symbol))
         override def byPath(p: os.Path) = symbolTable.byPath(p)
         override def add(sd: SymbolDefinition) = symbolTable.add(sd)
         override def removeByPath(p: os.Path) = symbolTable.removeByPath(p)
@@ -644,13 +648,15 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     }
   }
 
-  /** v1: scan only occurrences in CURRENTLY OPEN FILES.
-    * Cross-workspace references are explicitly out of scope for v1. */
+  /** References in all workspace sources, plus open files outside the workspace.
+    * Open files use their buffer state, closed ones are resolved on demand. */
   def references(path: os.Path, line: Int, char: Int, includeDeclaration: Boolean, depCandidates: List[os.Path] = Nil): Vector[SymbolDefinition] = {
     awaitBufferReady(path)
     awaitAllBuffersReady()
     // before taking this file's lock: refreshing locks the other files
     sourceState.openFiles.asScala.toList.foreach(refreshIfOutdated)
+    // also outside the lock: this may parse many files
+    val inClosedFiles = referencesInClosedFiles(findSymbolsAt(path, line, char).toSet.filterNot(SymbolUtils.isLocalSymbol))
     withPathLock(path) {
       val targetSymbols = findSymbolsAt(path, line, char).toSet
       if (targetSymbols.isEmpty) Vector.empty
@@ -664,16 +670,9 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
           val wanted = if (openPath == path) targetSymbols else globalSymbols
           val data = sourceState.sources.get(openPath)
           val occs = if (data == null) Vector.empty else data.occurrences
-          for (occ <- occs if wanted.contains(occ.symbol)) {
-            results += SymbolDefinition(
-              symbol = occ.symbol,
-              shortName = occ.symbol,
-              isType = SymbolUtils.isTypeSymbol(occ.symbol),
-              range = occ.range,
-              path = openPath
-            )
-          }
+          results ++= matchingReferences(openPath, occs, wanted)
         }
+        results ++= inClosedFiles
 
         // If includeDeclaration, append the def site from SymbolTable or locals
         if (includeDeclaration) {
@@ -683,6 +682,37 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
         results.result().distinct
       }
     }
+  }
+
+  private def matchingReferences(path: os.Path, occs: Vector[ReferenceOccurrence], wanted: Set[String]): Vector[SymbolDefinition] =
+    occs.filter(o => wanted.contains(o.symbol)).map { o =>
+      SymbolDefinition(o.symbol, o.symbol, SymbolUtils.isTypeSymbol(o.symbol), o.range, path)
+    }
+
+  /** Scan the workspace sources that are not open. Only files whose text mentions
+    * a wanted name are resolved, on a bounded pool (parsing is CPU-bound). */
+  private def referencesInClosedFiles(wanted: Set[String]): Vector[SymbolDefinition] = {
+    val names = wanted.map(WorkspaceIndex.writtenName).filter(_.nonEmpty)
+    if (names.isEmpty) return Vector.empty
+    val closed = sourceState.sources.keySet.asScala.toVector
+      .filter(p => p.startsWith(workspacePath) && !sourceState.openFiles.contains(p))
+      .sorted
+    val shared = Some(new WorkspaceIndex.ClosedFilesScan)
+    def search(path: os.Path): Vector[SymbolDefinition] =
+      try {
+        val bytes = os.read.bytes(path)
+        val text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8)
+        if (!names.exists(text.contains)) Vector.empty
+        else occurrencesFor(path, new java.io.ByteArrayInputStream(bytes), shared).toVector
+          .flatMap((occs, _) => matchingReferences(path, occs, wanted))
+      } catch {
+        case e: Exception => // e.g. deleted meanwhile
+          logger.debug(s"Could not search $path for references: ${e.getMessage}")
+          Vector.empty
+      }
+    val executor = java.util.concurrent.Executors.newFixedThreadPool(WorkspaceIndex.DefaultFallbackWorkerCount)
+    try closed.map(p => executor.submit(() => search(p))).flatMap(_.get())
+    finally executor.shutdownNow()
   }
 
   /** Workspace implementations of the compiler-resolved symbol under cursor.
@@ -735,8 +765,9 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
   /** Compute open-file occurrences + locals for `path`: semanticdb when
     * available (gap-merged with source-parse at uncovered positions), full
     * source-parse on partial semanticdb or no pairing. None when neither source
-    * has anything to offer (the file does not parse). */
-  private def occurrencesFor(path: os.Path, is: java.io.InputStream): Option[(Vector[ReferenceOccurrence], Vector[SymbolDefinition])] = {
+    * has anything to offer (the file does not parse). A `scan` of closed files
+    * skips the gap-merge for up-to-date semanticdb: it costs a parse per file. */
+  private def occurrencesFor(path: os.Path, is: java.io.InputStream, scan: Option[WorkspaceIndex.ClosedFilesScan] = None): Option[(Vector[ReferenceOccurrence], Vector[SymbolDefinition])] = {
     def fromSource(rf: ResolvedFile) = Option.when(rf.parsed || rf.occurrences.nonEmpty)((rf.occurrences, rf.locals))
     val current = sourceState.sources.get(path)
     val semPathOpt = if (current == null) None else current.semanticdbPath
@@ -752,11 +783,12 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     }
     compiled match {
       case Some((semPath, res)) =>
-        if (res.complete) {
+        if (res.complete && scan.isDefined && !res.stale) Some((res.occurrences, res.locals))
+        else if (res.complete) {
           // Gap-merge: semanticdb refs are authoritative where present; the
           // compiler drops occurrences it can't resolve. Fill positions with NO
           // semanticdb ref from source-parse so goto-def has a fallback everywhere.
-          val sp = sourceParseCached(path, is)
+          val sp = sourceParseCached(path, is, scan)
           val covered = res.occurrences.iterator.map(o => startOf(o.range)).toSet
           val coveredLocals = res.locals.iterator.map(d => startOf(d.range)).toSet
           val extra = sp.occurrences.filterNot(o => covered(startOf(o.range)))
@@ -771,11 +803,11 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
           // fall back to source parsing for occurrences. Defs in SymbolTable are
           // full symbols and stay authoritative.
           logger.debug(s"Semanticdb for $path has short ref symbols — falling back to source parse")
-          fromSource(sourceResolve(path, is))
+          fromSource(sourceResolve(path, is, scan))
         }
       case None =>
         logger.debug(s"Resolving references from source for $path")
-        fromSource(sourceParseCached(path, is))
+        fromSource(sourceParseCached(path, is, scan))
     }
   }
 
@@ -791,11 +823,11 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     if (SymbolUtils.isLocalSymbol(symbol)) s"local${symbol.stripPrefix("local").toInt + 1_000_000}" else symbol
 
   /** Stamp-cached source parse (shared by the no-semanticdb path and gap-merge). */
-  private def sourceParseCached(path: os.Path, is: java.io.InputStream): ResolvedFile = {
+  private def sourceParseCached(path: os.Path, is: java.io.InputStream, scan: Option[WorkspaceIndex.ClosedFilesScan]): ResolvedFile = {
     val stamp = diskStampOf(path)
     val version = sourceState.definitionsVersion.get()
     sourceState.cachedParse(path, stamp).getOrElse {
-      val rf = sourceResolve(path, is)
+      val rf = sourceResolve(path, is, scan)
       // bounded recent-files cache: tab close/reopen of a source-parsed
       // file (deps, JDK, unpaired workspace files) skips the re-parse
       if (rf.parsed) sourceState.cacheParse(path, stamp, version, rf)
@@ -813,12 +845,12 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     }
   }
 
-  private def sourceResolve(path: os.Path, is: java.io.InputStream): ResolvedFile =
+  private def sourceResolve(path: os.Path, is: java.io.InputStream, scan: Option[WorkspaceIndex.ClosedFilesScan]): ResolvedFile =
     if (path.ext == "java") {
-      val resolver = new JavaReferencesResolver(resolverTableFor(path))
+      val resolver = new JavaReferencesResolver(resolverTableFor(path, scan))
       resolver.resolve(path.last, is, path)
     } else {
-      val resolver = new ScalaReferencesResolver(resolverTableFor(path))
+      val resolver = new ScalaReferencesResolver(resolverTableFor(path, scan))
       resolver.resolve(path.last, is, path)
     }
 
@@ -851,6 +883,36 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
 }
 
 object WorkspaceIndex {
+  /** One pass over closed workspace files. They all have the same (JDK-only) dep
+    * candidates and mostly ask for the same names, each an LMDB lookup. */
+  private final class ClosedFilesScan {
+    private val depSymbols = new java.util.concurrent.ConcurrentHashMap[String, Option[SymbolDefinition]]()
+
+    def depSymbol(symbol: String)(load: => Option[SymbolDefinition]): Option[SymbolDefinition] = {
+      val known = depSymbols.get(symbol)
+      if (known != null) known
+      else {
+        val loaded = load
+        depSymbols.put(symbol, loaded)
+        loaded
+      }
+    }
+  }
+
+  /** The identifier a reference to `symbol` is written with: the class for
+    * constructors and `apply`/`unapply`, the last segment for packages. */
+  private[index] def writtenName(symbol: String): String =
+    if (symbol.endsWith("/")) symbol.stripSuffix("/").split('/').last
+    else {
+      val name = SymbolUtils.shortNameOf(symbol).stripPrefix("`").stripSuffix("`")
+      name match {
+        case "<init>" | "apply" | "unapply" =>
+          val owner = symbol.substring(0, symbol.lastIndexOf(name)).stripSuffix("`")
+          SymbolUtils.shortNameOf(owner).stripPrefix("`").stripSuffix("`")
+        case _ => name.stripSuffix("_=")
+      }
+    }
+
   private val SourceExtensions = Set("scala", "sbt", "java")
 
   /** Conservative cap for CPU-bound fallback extraction — leaves CPU capacity

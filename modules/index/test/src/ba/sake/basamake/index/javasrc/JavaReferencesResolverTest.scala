@@ -98,6 +98,30 @@ class JavaReferencesResolverTest extends FunSuite {
     assertHasOccurrence(rf, "pkg/C#`<init>`().")
   }
 
+  test("any java.lang class known to the JDK index resolves without an import") {
+    val st = new InMemorySymbolTable
+    st.add(defn("java/lang/UnsupportedOperationException#", "UnsupportedOperationException", isType = true))
+    st.add(defn("java/lang/UnsupportedOperationException#`<init>`().", "<init>", isType = false))
+    val rf = resolveWith(st, """package a; class T { void m() { throw new UnsupportedOperationException("x"); } }""")
+    assertHasOccurrence(rf, "java/lang/UnsupportedOperationException#")
+    assertHasOccurrence(rf, "java/lang/UnsupportedOperationException#`<init>`().")
+  }
+
+  test("`var` takes the type of its initializer and is not a type reference") {
+    val st = new InMemorySymbolTable
+    st.add(defn("a/D#", "D", isType = true))
+    st.add(defn("a/D#run().", "run", isType = false))
+    // the on-demand import is what used to turn `var` into a candidate class
+    val rf = resolveWith(st, """package a; import java.io.*;
+      |class T { void m(java.util.List<D> ds) {
+      |  var d = new D(); d.run();
+      |  for (var x : ds) { }
+      |  java.util.function.Consumer<D> c = (var y) -> { };
+      |} }""".stripMargin)
+    assertHasOccurrence(rf, "a/D#run().")
+    assertEquals(rf.occurrences.map(_.symbol).filter(_.contains("var")), Vector.empty)
+  }
+
   // ── R.6 static call Class.method() ───────────────────────────
 
   test("R.6 static call Class.method()") {
