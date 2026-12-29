@@ -16,12 +16,12 @@ not offered.
 ## When the button does not show up
 
 The build tool decides what is a main class, so the button appears only after
-the build is connected and the file has compiled successfully once. A new main
-class gets its button after the next successful compile.
+the file's module has compiled successfully once. Basamake remembers it, so the
+next time you open the project the button is there right away. A new main class
+gets its button after the next successful compile.
 
 If you chose **Don't compile on change**, the button appears after your build
-tool compiles, and disappears from a fresh session while you have newer edits.
-Clicking it always compiles, even in this mode.
+tool compiles. Clicking it always compiles, even in this mode.
 
 ## What it uses
 
