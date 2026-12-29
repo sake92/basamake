@@ -370,4 +370,60 @@ class LspIntegrationTest extends FunSuite {
       BspProjectFixture.remove(root)
     }
   }
+
+  test("run lens: compile → lens on the main → resolved command really runs → compile error is reported") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-run")
+    os.write(root / "Hello.scala",
+      """|package greetings
+         |
+         |@main def hello(): Unit = println("hello from @main")
+         |""".stripMargin)
+    val client = LspTestClient.start(root)
+    def run(relPath: String): String = {
+      val command = client.resolveRun(client.codeLenses(relPath).head).fold(fail(_), identity)
+      def strings(name: String) = command.getAsJsonArray(name).asScala.map(_.getAsString).toList
+      os.proc(command.get("java").getAsString, strings("jvmOptions"), command.get("mainClass").getAsString)
+        .call(
+          cwd = os.Path(command.get("cwd").getAsString),
+          env = Map("CLASSPATH" -> strings("classpath").mkString(java.io.File.pathSeparator))
+        ).out.text().trim
+    }
+    try {
+      client.initialize(runCommands = true)
+      client.open("Main.scala")
+      val lenses = client.awaitUntil(ColdStartTimeoutSec, pollMs = 200)(client.codeLenses("Main.scala"))(_.nonEmpty)
+      assertEquals(lenses.map(l => (l.getCommand.getCommand, l.getRange.getStart.getLine)), List(("basamake.run", 0)))
+      assert(client.codeLensRefreshes > 0, "the editor is told to ask for lenses again")
+      assertEquals(client.codeLenses("Hello.scala").map(_.getRange.getStart.getLine), List(2))
+      assertEquals(client.codeLenses("Utils.scala"), Nil)
+
+      assertEquals(run("Main.scala"), "hello from utils\n5")
+      assertEquals(run("Hello.scala"), "hello from @main")
+
+      client.replaceAndSave("Main.scala", "object Main:\n  def main(args: Array[String]): Unit = println(nope)\n")
+      val error = client.resolveRun(client.codeLenses("Main.scala").head)
+      assertEquals(error.map(_ => ()), Left("Cannot run Main: compilation failed."))
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
+  test("run lens: with autoCompile off, already compiled output is enough") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-run-external")
+    def lensesAfterStart(): Unit = {
+      val client = LspTestClient.start(root)
+      try {
+        client.initialize(runCommands = true)
+        client.open("Main.scala")
+        client.awaitUntil(ColdStartTimeoutSec, pollMs = 200)(client.codeLenses("Main.scala"))(_.size == 1)
+      } finally client.close()
+    }
+    try {
+      lensesAfterStart() // compiles
+      os.write.over(root / ".basamake" / "config.json",
+        """{"enableJdkIndexing":false,"depsCacheRoot":"deps-cache","bspOverrides":[{"bspFile":".bsp/scala-cli.json","enabled":true,"autoCompile":false}]}""")
+      lensesAfterStart()
+    } finally BspProjectFixture.remove(root)
+  }
 }

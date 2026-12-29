@@ -36,6 +36,8 @@ class BspManager (
   /** BSP compile tasks → window/workDoneProgress (spinner). Falls back to
     * logMessage when the client lacks the progress capability. */
   private val compileProgress = new CompileProgressReporter
+  /** Set when the client can run main classes; None = they are never requested. */
+  @volatile private var mainClassesListener: Option[() => Unit] = None
   private var knownBspFiles: Set[os.Path] = Set.empty
   @volatile private var configState: BasamakeConfig = config
 
@@ -62,7 +64,10 @@ class BspManager (
         }
       } finally { stateLock.unlock() }
     },
-    onSemanticdbChanged = roots => onAfterCompile(roots)
+    onSemanticdbChanged = roots => {
+      onAfterCompile(roots)
+      if (mainClassesListener.isDefined) connections.values().asScala.foreach(_.onExternalCompile(roots))
+    }
   )
 
   // Diagnostics: uri → (targetId → List[Diagnostic])
@@ -81,7 +86,13 @@ class BspManager (
 
   private val shuttingDown = new AtomicBoolean(false)
 
-  def initialize(lspClient: LanguageClient, warmDeps: List[(os.Path, List[os.Path])] = Nil, workDoneProgress: Boolean = false): Unit = {
+  def initialize(
+      lspClient: LanguageClient,
+      warmDeps: List[(os.Path, List[os.Path])] = Nil,
+      workDoneProgress: Boolean = false,
+      onMainClassesChanged: Option[() => Unit] = None
+  ): Unit = {
+    mainClassesListener = onMainClassesChanged
     client = Some(lspClient)
     compileProgress.setClient(lspClient)
     compileProgress.setEnabled(workDoneProgress)
@@ -384,6 +395,26 @@ class BspManager (
   def scalaPresentationTargetFor(uri: String): Option[ScalaPresentationTarget] =
     router.route(uri).flatMap(id => Option(connections.get(id))).flatMap(_.scalaPresentationTargetFor(uri))
 
+  override def onTargetsCompiled(spec: BspConnectionSpec, targetIds: List[BuildTargetIdentifier]): Unit =
+    if (mainClassesListener.isDefined) {
+      Option(connections.get(BspConnectionId(spec.path.toString))).foreach(_.refreshMainClasses(targetIds))
+    }
+
+  override def onMainClassesChanged(): Unit = mainClassesListener.foreach(_.apply())
+
+  /** Main classes of the build targets owning `uri`, as of their last compile. */
+  def mainClassesFor(uri: String): List[RunnableMain] =
+    router.route(uri).flatMap(id => Option(connections.get(id))).toList.flatMap(_.mainClassesFor(uri))
+
+  def hasMainClasses: Boolean = connections.values().asScala.exists(_.hasMainClasses)
+
+  /** See [[BspConnection.resolveRun]]; `uri` is the file declaring the main class. */
+  def resolveRun(uri: String, targetId: String, mainClass: String): Either[String, RunCommand] =
+    router.route(uri).flatMap(id => Option(connections.get(id))) match {
+      case Some(conn) => conn.resolveRun(new BuildTargetIdentifier(targetId), mainClass)
+      case None => Left(s"Cannot run $mainClass: no build server for this file.")
+    }
+
   /** Candidates for a dep/JDK source file (`~/.cache/basamake/deps/<fp>/src/...`):
     * the jar the file was extracted from (owning jar). */
   private def depFileCandidates(uri: String): List[os.Path] = {
@@ -441,6 +472,10 @@ class BspManager (
 
   override def onConnectionSucceeded(spec: BspConnectionSpec, targetCount: Int): Unit = {
     refreshSemanticdbWatches()
+    // output compiled before this connection existed produces no further change events
+    if (mainClassesListener.isDefined) {
+      Option(connections.get(BspConnectionId(spec.path.toString))).foreach(conn => conn.onExternalCompile(conn.semanticdbRoots))
+    }
     logToClient(org.eclipse.lsp4j.MessageType.Info,
       s"Connected to ${spec.content.name} — $targetCount build target(s)")
   }

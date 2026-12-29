@@ -27,6 +27,12 @@ trait BspEvents {
   // forwards per-target (sourceRootDir, semanticdbDir) pairs to WorkspaceIndex.invalidate.
   def onAfterCompile(roots: List[SemanticdbDirs]): Unit = ()
 
+  // A compile of `targetIds` succeeded: their class files are up to date.
+  def onTargetsCompiled(spec: BspConnectionSpec, targetIds: List[BuildTargetIdentifier]): Unit = ()
+
+  // The main classes known for some target changed.
+  def onMainClassesChanged(): Unit = ()
+
   // After-handshake dependency-source hook — receiver registers the targets
   // (cached jars only, nothing indexed eagerly).
   def onDependencySources(depsByTarget: Map[BuildTargetIdentifier, List[os.Path]]): Unit = ()
