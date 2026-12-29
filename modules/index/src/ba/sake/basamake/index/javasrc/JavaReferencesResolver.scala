@@ -207,16 +207,26 @@ class JavaReferencesResolver(symbolTable: SymbolTable) extends StrictLogging {
     v.getInitializer.toScala.foreach(resolveNode)
   }
 
+  /** The raw language level parses `var` as a class of that name. */
+  private def isVar(t: Type): Boolean = t.isVarType || t.asString == "var"
+
   private def variableTypes(v: VariableDeclarator): List[String] =
-    if (v.getType.isVarType) v.getInitializer.toScala.toList.flatMap(ownersOf).filterNot(_.endsWith("/"))
+    if (isVar(v.getType)) v.getInitializer.toScala.toList.flatMap(ownersOf).filterNot(_.endsWith("/"))
     else typeSymbols(v.getType)
 
   // ── lookup chain ─────────────────────────────────────────────
 
   private def lookup(name: String, isType: Boolean, inCallContext: Boolean): Option[String] =
     scopeStack.lookup(name, isType, inCallContext)
-      .orElse(if (scopeStack.isImportedFromDep(name, isType)) None else JavaLangSymbols.lookup(name, isType))
+      .orElse(if (scopeStack.isImportedFromDep(name, isType)) None else lookupJavaLang(name, isType))
       .orElse(scopeStack.probeEmptyPackage(name, isType))
+
+  /** Implicitly imported names: the static table works without a JDK index, which
+    * knows the rest of `java.lang`. */
+  private def lookupJavaLang(name: String, isType: Boolean): Option[String] =
+    JavaLangSymbols.lookup(name, isType).orElse {
+      Option.when(isType)(SymbolUtils.typeSymbol("java/lang/", name)).filter(symbolTable.get(_).isDefined)
+    }
 
   /** A simple name in expression position: a variable, else a type (`Foo.bar()`). */
   private def lookupName(name: String): Option[String] =
@@ -540,6 +550,7 @@ class JavaReferencesResolver(symbolTable: SymbolTable) extends StrictLogging {
   // ── type references ──────────────────────────────────────────
 
   private def resolveTypeRef(t: Type): Unit = t match {
+    case _ if isVar(t) => ()
     case cit: ClassOrInterfaceType =>
       cit.getAnnotations.asScala.foreach(resolveNode)
       cit.getScope.toScala.foreach { qual =>
@@ -553,6 +564,7 @@ class JavaReferencesResolver(symbolTable: SymbolTable) extends StrictLogging {
 
   /** Plausible symbols of a written type; just one when it is known. */
   private def typeSymbols(t: Type): List[String] = t match {
+    case _ if isVar(t) => Nil
     case cit: ClassOrInterfaceType =>
       val name = cit.getNameAsString
       cit.getScope.toScala match {

@@ -319,7 +319,7 @@ object SemanticdbIndexing extends StrictLogging {
     editedSource(docs.toVector, sourcePath) match {
       case Some(source) =>
         val valid = refs.filter(r => !SymbolUtils.isLocalSymbol(r.symbol) && source.names(r.range, r.symbol))
-        ResolvedFile(valid, Vector.empty, complete)
+        ResolvedFile(valid, Vector.empty, complete, stale = true)
       case None => ResolvedFile(refs, localDefs, complete)
     }
   }
@@ -327,8 +327,9 @@ object SemanticdbIndexing extends StrictLogging {
   /** A full SemanticDB symbol has an owner prefix containing `/` (e.g. `_empty_/utils.`,
     * `scala/Int#`, `java/lang/String#`, `com/example/Outer#m().`). Short / unresolved
     * symbols emitted under `-Ybest-effort` lack the owner (e.g. `utils.`, `Unit#`).
-    * `local<N>` are document-scoped and considered complete. */
+    * `local<N>` are document-scoped and considered complete. The Java compiler plugin
+    * spells array members `Array#length.`, also without an owner. */
   private def isFullSymbol(symbol: String): Boolean =
-    symbol.contains("/") || SymbolUtils.isLocalSymbol(symbol)
+    symbol.contains("/") || SymbolUtils.isLocalSymbol(symbol) || symbol.startsWith("Array#")
 
 }

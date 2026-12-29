@@ -19,7 +19,9 @@ final case class ResolvedFile(
     locals: Vector[SymbolDefinition],
     complete: Boolean = true,
     /** False when the source could not be parsed (syntax error while editing). */
-    parsed: Boolean = true
+    parsed: Boolean = true,
+    /** True when the source was edited since the compile these occurrences come from. */
+    stale: Boolean = false
 )
 
 object ResolvedFile {
