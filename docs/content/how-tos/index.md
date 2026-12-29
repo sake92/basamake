@@ -9,3 +9,4 @@ pagination:
 
 - [Install Basamake and configure BSP](/how-tos/install-and-configure-bsp.html)
 - [Use the build tool only for compiling](/how-tos/build-tool-only-compiling.html)
+- [Run an app from the editor](/how-tos/run-an-app.html)

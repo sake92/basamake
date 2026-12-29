@@ -38,6 +38,7 @@ navigate, understand, and edit Scala code — fast and stable.
 - type and documentation on hover for Scala files
 - code completion for Scala files
 - build diagnostics from BSP servers
+- run Scala and Java main classes from VS Code
 - multiple BSP servers per workspace, lazily started
 - indexing progress reported to the editor while the workspace index is built
 
@@ -48,6 +49,7 @@ navigate, understand, and edit Scala code — fast and stable.
 - [How-to guides](/how-tos/index.html)
   - [Install Basamake and configure BSP](/how-tos/install-and-configure-bsp.html)
   - [Use the build tool only for compiling](/how-tos/build-tool-only-compiling.html)
+  - [Run an app from the editor](/how-tos/run-an-app.html)
 - [Reference](/reference/index.html)
   - [Configuration](/reference/configuration.html)
 - [Explanation](/explanation/index.html)

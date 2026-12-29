@@ -33,6 +33,11 @@ final class TestLanguageClient extends LanguageClient {
     }.orNull
     CompletableFuture.completedFuture(response)
   }
+  override def refreshCodeLenses(): CompletableFuture[Void] = {
+    codeLensRefreshes.incrementAndGet()
+    CompletableFuture.completedFuture(null)
+  }
+  val codeLensRefreshes = new java.util.concurrent.atomic.AtomicInteger()
   override def logMessage(p: MessageParams): Unit = messages.add(p)
   override def createProgress(p: WorkDoneProgressCreateParams): CompletableFuture[Void] =
     CompletableFuture.completedFuture(null)

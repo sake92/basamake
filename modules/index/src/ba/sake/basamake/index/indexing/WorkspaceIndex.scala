@@ -740,6 +740,30 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     symbolTable.get(target).orElse(depsTable.flatMap(_.get(target, depCandidates)))
   }
 
+  /** Where `path` declares the main class `className` (a JVM name): an object, a
+    * class, or a `@main` method, whose class is named after the method and lives
+    * directly in the package. None when another file declares it. */
+  def mainClassDefinition(path: os.Path, className: String): Option[SymbolDefinition] = {
+    val segments = className.split('.').toList
+    val owner = SymbolUtils.packageOwner(segments.init)
+    val encoded = segments.last
+    val name = scala.reflect.NameTransformer.decode(encoded)
+    val nestedClass = encoded.split('$').filter(_.nonEmpty).foldLeft(owner)(SymbolUtils.typeSymbol)
+    val definitions = symbolTable.byPath(path).toVector
+    def bySymbol(symbol: String) = definitions.find(_.symbol == symbol)
+    def mainMethod = definitions.filter { d =>
+      d.shortName == name && d.symbol.startsWith(owner) && d.symbol.endsWith(").") && {
+        val nested = d.symbol.stripPrefix(owner)
+        !nested.contains('/') && !nested.contains('#')
+      }
+    }.sortBy(d => (!d.symbol.contains("$package."), d.range.startLine)).headOption
+
+    bySymbol(SymbolUtils.termSymbol(owner, name))
+      .orElse(bySymbol(SymbolUtils.typeSymbol(owner, name)))
+      .orElse(bySymbol(nestedClass))
+      .orElse(mainMethod)
+  }
+
   /** [[getSymbol]] as seen from an open file: also resolves its `local<N>` symbols. */
   def getSymbolIn(path: os.Path, symbol: String, depCandidates: List[os.Path]): Option[SymbolDefinition] =
     if (SymbolUtils.isLocalSymbol(symbol))

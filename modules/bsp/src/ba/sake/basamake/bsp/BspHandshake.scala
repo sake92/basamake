@@ -7,7 +7,7 @@ import ba.sake.basamake.util.ProcessUtils
 
 /** Union of BuildServer's language extensions. lsp4j discovers all
   * @JsonRequest methods from the parent interfaces on one proxy. */
-trait BasamakeBspServer extends BuildServer, ScalaBuildServer, JavaBuildServer
+trait BasamakeBspServer extends BuildServer, ScalaBuildServer, JavaBuildServer, JvmBuildServer
 
 final case class HandshakeResult(
     process: java.lang.Process,
@@ -16,7 +16,8 @@ final case class HandshakeResult(
     dependencySources: DependencySourcesResult,
     scalacOptions: ScalacOptionsResult,
     javacOptions: JavacOptionsResult = new JavacOptionsResult(java.util.Collections.emptyList()),
-    targets: WorkspaceBuildTargetsResult = new WorkspaceBuildTargetsResult(java.util.Collections.emptyList())
+    targets: WorkspaceBuildTargetsResult = new WorkspaceBuildTargetsResult(java.util.Collections.emptyList()),
+    capabilities: BuildServerCapabilities = new BuildServerCapabilities()
 )
 
 /** The build server process ended before it answered the handshake. */
@@ -89,7 +90,8 @@ object BspHandshake extends StrictLogging {
       )
 
       logger.debug("Sending buildInitialize...")
-      await(remoteProxy.buildInitialize(initParams))
+      val capabilities = Option(await(remoteProxy.buildInitialize(initParams)).getCapabilities)
+        .getOrElse(new BuildServerCapabilities())
       logger.debug("buildInitialize OK")
 
       remoteProxy.onBuildInitialized()
@@ -144,7 +146,7 @@ object BspHandshake extends StrictLogging {
       }
       logger.debug("buildTargetJavacOptions OK")
 
-      HandshakeResult(process, remoteProxy, sourcesResult, dependencySourcesResult, scalacOptionsResult, javacOptionsResult, targetsResult)
+      HandshakeResult(process, remoteProxy, sourcesResult, dependencySourcesResult, scalacOptionsResult, javacOptionsResult, targetsResult, capabilities)
     } catch {
       case e: Exception =>
         val signaled = ProcessUtils.terminateProcessTree(process)

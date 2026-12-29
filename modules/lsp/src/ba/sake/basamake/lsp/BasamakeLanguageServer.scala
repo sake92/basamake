@@ -7,6 +7,8 @@ import scala.jdk.CollectionConverters.*
 import com.typesafe.scalalogging.StrictLogging
 import org.eclipse.lsp4j.*
 import org.eclipse.lsp4j.services.*
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
+import org.eclipse.lsp4j.jsonrpc.messages.{ResponseError, ResponseErrorCode}
 
 import ba.sake.basamake.index.{SymbolDefinition, InMemorySymbolTable, HoverProvider}
 import ba.sake.basamake.index.indexing.{WorkspaceIndex, IndexedSymbolTable, SourceJarIndexer}
@@ -62,6 +64,9 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   /** LSP full-sync buffer text. The workspace index intentionally works from
     * disk; the presentation compiler must instead see unsaved editor contents. */
   private val openDocumentTexts = new ConcurrentHashMap[os.Path, String]()
+  /** The client declared (initializationOptions `{"runCommands": true}`) that it
+    * implements the `basamake.run` command our code lenses point to. */
+  @volatile private var runCommandsEnabled = false
   // An unanswered request is retried on the next open; this set only avoids
   // concurrent duplicate dialogs for a project root.
   private val bspInstallOfferPending = ConcurrentHashMap.newKeySet[os.Path]()
@@ -98,6 +103,14 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     val wsCaps = new WorkspaceServerCapabilities()
     wsCaps.setFileOperations(fileOps)
     capabilities.setWorkspace(wsCaps)
+    runCommandsEnabled = RunLenses.isSupportedBy(params)
+    if (runCommandsEnabled) {
+      capabilities.setCodeLensProvider(new CodeLensOptions(false))
+      capabilities.setExecuteCommandProvider(new ExecuteCommandOptions(java.util.List.of(RunLenses.ResolveRunCommand)))
+    }
+    val refreshCodeLenses: () => Unit =
+      if (RunLenses.canRefresh(params)) () => client.foreach(_.refreshCodeLenses())
+      else () => ()
     // Progress needs the client's window/workDoneProgress/create handler, which
     // vscode-languageclient registers only AFTER the initialize handshake completes
     // — so indexing moves to a background thread and initialize returns early.
@@ -116,6 +129,8 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
         case e: Exception => logger.error(s"Failed to initialize workspace index: ${e.getMessage}")
       } finally {
         workspaceIndexingDone.set(true)
+        // lenses need the index to find the line of a main class
+        if (bspManager.hasMainClasses) refreshCodeLenses()
       }
     })
     // Dependency sources are NOT indexed eagerly: lookups fast-miss on cold jars
@@ -136,7 +151,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       })
     }
     // Wire BSP manager (discovers .bsp configs, lazy spawn on first poke)
-    bspManager.initialize(client.get, warmDeps, workDoneProgress)
+    bspManager.initialize(client.get, warmDeps, workDoneProgress, Option.when(runCommandsEnabled)(refreshCodeLenses))
     CompletableFuture.completedFuture(new InitializeResult(capabilities))
   }
 
@@ -464,6 +479,32 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       } yield result
       val result = completions.getOrElse(new CompletionList(false, java.util.Collections.emptyList()))
       org.eclipse.lsp4j.jsonrpc.messages.Either.forRight(result)
+    }, navigationExecutor)
+
+  override def codeLens(params: CodeLensParams): CompletableFuture[java.util.List[? <: CodeLens]] =
+    CompletableFuture.supplyAsync(() => {
+      val uri = params.getTextDocument.getUri
+      val lenses = for {
+        path <- filePath(uri).toList
+        if runCommandsEnabled
+        (className, mains) <- bspManager.mainClassesFor(uri).groupBy(_.className).toList
+        definition <- workspaceIndex.mainClassDefinition(path, className)
+      } yield RunLenses.lens(uri, toLspLocation(definition, unsavedPositions(path)).getRange, className, mains)
+      lenses.sortBy(_.getRange.getStart.getLine).asJava
+    }, navigationExecutor)
+
+  override def executeCommand(params: ExecuteCommandParams): CompletableFuture[Object] =
+    CompletableFuture.supplyAsync(() => {
+      val result = params.getCommand match {
+        case RunLenses.ResolveRunCommand =>
+          RunLenses.parseArguments(params).flatMap((uri, target, mainClass) => bspManager.resolveRun(uri, target, mainClass))
+        case other => Left(s"Unknown command: $other")
+      }
+      result match {
+        case Right(command) => RunLenses.toJson(command)
+        case Left(message) =>
+          throw new ResponseErrorException(new ResponseError(ResponseErrorCode.RequestFailed, message, null))
+      }
     }, navigationExecutor)
 
   private def readText(path: os.Path): Option[String] =

@@ -7,7 +7,7 @@ import ch.epfl.scala.bsp4j.*
 import com.google.gson.JsonElement
 import com.typesafe.scalalogging.StrictLogging
 import ba.sake.basamake.util.{ProcessUtils, ScalacOptionsUtils, UriUtils}
-import ba.sake.basamake.index.indexing.SemanticdbDirs
+import ba.sake.basamake.index.indexing.{GitIgnoreEngine, SemanticdbDirs}
 import ba.sake.tupson.{given, *}
 
 /** Compiler inputs reported by the BSP target that owns an open Scala file. */
@@ -62,6 +62,15 @@ class BspConnection (
   @volatile private var dependencySourcesByTarget: Map[BuildTargetIdentifier, List[os.Path]] = Map.empty
   @volatile private var scalaVersionByTarget: Map[BuildTargetIdentifier, String] = Map.empty
   @volatile private var scalacOptionsByTarget: Map[BuildTargetIdentifier, ScalacOptionsItem] = Map.empty
+
+  @volatile private var capabilities = new BuildServerCapabilities()
+  @volatile private var targetsById: Map[BuildTargetIdentifier, BuildTarget] = Map.empty
+  /** target → main classes the build server reported after its last compile. */
+  private val mainClassesByTarget = new ConcurrentHashMap[BuildTargetIdentifier, List[String]]()
+
+  /** Targets whose main classes must be re-read after an external compile, and the request count (debounce). */
+  private val externalCompiles = new java.util.concurrent.atomic.AtomicLong()
+  private val externallyCompiledTargets = ConcurrentHashMap.newKeySet[BuildTargetIdentifier]()
 
   private val spawnLock = new java.util.concurrent.locks.ReentrantLock()
   /** True while spawnAndHandshake is in progress. Volatile for fast-path checks. */
@@ -239,6 +248,8 @@ class BspConnection (
         logger.info(s"Compile finished: $idsStr — ${result.getStatusCode} in ${took}ms")
         if result.getStatusCode == StatusCode.OK || hasBestEffortFlag(targetIds) then
           onAfterCompile(targetIds)
+        if result.getStatusCode == StatusCode.OK then
+          events.onTargetsCompiled(spec, targetIds)
       } catch {
         case e: Exception => 
           val took = System.currentTimeMillis() - startTime
@@ -247,6 +258,124 @@ class BspConnection (
             onAfterCompile(targetIds)
       }
     }
+  }
+
+  // ---- running main classes ----
+
+  /** Main classes of the JVM targets owning `uri`. Cached, no RPC. */
+  def mainClassesFor(uri: String): List[RunnableMain] = {
+    for {
+      tid <- BspConnection.targetIdsForUri(uri, sourceDirsByTarget)
+      className <- mainClassesByTarget.getOrDefault(tid, Nil)
+    } yield RunnableMain(tid, targetsById.get(tid).flatMap(t => Option(t.getDisplayName)).getOrElse(tid.getUri), className)
+  }
+
+  def hasMainClasses: Boolean = mainClassesByTarget.values().asScala.exists(_.nonEmpty)
+
+  /** Ask the build server for the main classes of `targetIds`. Only call this right
+    * after a compile: sbt compiles the targets to answer. Does not wait — some
+    * servers never answer requests they don't support. */
+  def refreshMainClasses(targetIds: List[BuildTargetIdentifier]): Unit = {
+    val jvmTargets = targetIds.filter(tid => targetsById.get(tid).forall(BspConnection.isJvmTarget))
+    buildServer match {
+      case Some(server: ScalaBuildServer) if alive && jvmTargets.nonEmpty && capabilities.getRunProvider != null =>
+        // deprecated in favor of jvmRunEnvironment, whose mainClasses sbt and scala-cli leave empty
+        server.buildTargetScalaMainClasses(new ScalaMainClassesParams(jvmTargets.asJava))
+          .orTimeout(spec.compileTimeoutSec, TimeUnit.SECONDS)
+          .whenComplete { (result, error) =>
+            if (error != null) logger.debug(s"scalaMainClasses failed: ${error.getMessage}")
+            else {
+              val changes = Option(result.getItems).toList.flatMap(_.asScala).map { item =>
+                val classNames = Option(item.getClasses).toList.flatMap(_.asScala).map(_.getClassName).distinct
+                mainClassesByTarget.put(item.getTarget, classNames) != classNames
+              }
+              if (changes.contains(true)) events.onMainClassesChanged()
+            }
+          }
+      case _ => ()
+    }
+  }
+
+  /** The semanticdb output of these roots was (or may have been) rewritten by an external compiler.
+    * Class files can land a bit later than semanticdb, so wait before asking. */
+  private[bsp] def onExternalCompile(roots: List[SemanticdbDirs]): Unit = {
+    val dirs = roots.map(_.semanticdbDir).toSet
+    val targetIds = semanticdbDirByTarget.collect { case (tid, dir) if dirs.contains(dir) => tid }.toList
+    val request = externalCompiles.incrementAndGet()
+    if (!closed && !autoCompile && targetIds.nonEmpty) {
+      externallyCompiledTargets.addAll(targetIds.asJava)
+      try compileExecutor.schedule((() => {
+        if (request == externalCompiles.get()) {
+          refreshMainClasses(externallyCompiledTargets.asScala.toList.filter(externallyCompiledTargets.remove).filter(isUpToDate))
+        }
+      }): Runnable, 1, TimeUnit.SECONDS)
+      catch { case _: RejectedExecutionException => () }
+    }
+  }
+
+  /** True when no source is newer than the last semanticdb output, so asking the
+    * build server about `target` cannot make it compile. */
+  private def isUpToDate(target: BuildTargetIdentifier): Boolean = {
+    def newest(dir: os.Path, exts: Set[String], skip: os.Path => Boolean = _ => false): Long =
+      if (os.isDir(dir)) os.walk.stream(dir, skip = skip).filter(p => exts(p.ext)).map(os.mtime(_)).foldLeft(0L)(_ max _) else 0L
+    try {
+      val compiled = semanticdbDirByTarget.get(target).map(d => newest(d / "META-INF" / "semanticdb", Set("semanticdb"))).getOrElse(0L)
+      compiled > 0 && sourceDirsByTarget.getOrElse(target, Nil).flatMap(BspConnection.toPath).forall { dir =>
+        newest(dir, Set("scala", "java"), skip = p => p.last.startsWith(".") || GitIgnoreEngine.alwaysSkipDirNames.contains(p.last)) <= compiled
+      }
+    } catch {
+      case e: java.io.IOException => // files come and go during a build; its next output asks again
+        logger.debug(s"Cannot check whether ${target.getUri} is up to date: ${e.getMessage}")
+        false
+    }
+  }
+
+  /** Compile `target` and ask the build server how to launch `mainClass` from it.
+    * Compiles even with autoCompile off: the user explicitly asked to run. Blocking.
+    * Left is a message for the user. */
+  def resolveRun(target: BuildTargetIdentifier, mainClass: String): Either[String, RunCommand] = {
+    val buildTool = spec.content.name
+    try {
+      poke()
+      buildServer match {
+        case _ if !alive => Left(s"Not connected to $buildTool.")
+        case Some(server: JvmBuildServer) if java.lang.Boolean.TRUE == capabilities.getJvmRunEnvironmentProvider =>
+          // on the compile thread, so it never overlaps a compile triggered by a save
+          val compiled = compileExecutor.submit((() =>
+            buildServer.get.buildTargetCompile(new CompileParams(List(target).asJava)).get(spec.compileTimeoutSec, TimeUnit.SECONDS)
+          ): java.util.concurrent.Callable[CompileResult]).get()
+          if (compiled.getStatusCode != StatusCode.OK) Left(s"Cannot run $mainClass: compilation failed.")
+          else {
+            onAfterCompile(List(target))
+            events.onTargetsCompiled(spec, List(target))
+            val result = server.buildTargetJvmRunEnvironment(new JvmRunEnvironmentParams(List(target).asJava))
+              .get(spec.compileTimeoutSec, TimeUnit.SECONDS)
+            Option(result.getItems).toList.flatMap(_.asScala).find(_.getTarget == target)
+              .map(item => toRunCommand(item, mainClass))
+              .toRight(s"Cannot run $mainClass: $buildTool returned no run settings for it.")
+          }
+        case _ => Left(s"$buildTool does not support running apps from the editor.")
+      }
+    } catch {
+      case e: Exception =>
+        logger.warn(s"Failed to resolve how to run $mainClass", e)
+        val cause = Iterator.iterate[Throwable](e)(_.getCause).takeWhile(_ != null).toList.last
+        Left(s"Cannot run $mainClass: ${Option(cause.getMessage).getOrElse(cause.getClass.getSimpleName)}")
+    }
+  }
+
+  private def toRunCommand(item: JvmEnvironmentItem, mainClass: String): RunCommand = {
+    // without a JDK from the build, use the one running this server
+    val javaHome = targetsById.get(item.getTarget).flatMap(BspConnection.javaHomeOf)
+      .getOrElse(os.Path(System.getProperty("java.home")))
+    RunCommand(
+      javaExecutable = (javaHome / "bin" / (if (scala.util.Properties.isWin) "java.exe" else "java")).toString,
+      mainClass = mainClass,
+      classpath = Option(item.getClasspath).toList.flatMap(_.asScala).flatMap(BspConnection.toPath),
+      jvmOptions = Option(item.getJvmOptions).toList.flatMap(_.asScala),
+      workingDirectory = Option(item.getWorkingDirectory).flatMap(BspConnection.toPath).getOrElse(spec.workingDir),
+      environment = Option(item.getEnvironmentVariables).map(_.asScala.toMap).getOrElse(Map.empty)
+    )
   }
 
   def shutdown(): Unit = {
@@ -284,6 +413,8 @@ class BspConnection (
     dependencySourcesByTarget = BspConnection.mergeDeps(loadPersistedDependencySources(), freshDeps)
     scalaVersionByTarget = BspConnection.extractScalaVersions(result.targets)
     scalacOptionsByTarget = BspConnection.scalacOptionsByTarget(result.scalacOptions)
+    capabilities = result.capabilities
+    targetsById = Option(result.targets.getTargets).toList.flatMap(_.asScala).map(t => t.getId -> t).toMap
   }
 
   private def drainPendingCompiles(): Unit = {
@@ -669,6 +800,24 @@ object BspConnection {
         case _ => None
       }
     }.toMap
+
+  private def dataOf(target: BuildTarget): Option[com.google.gson.JsonObject] =
+    target.getData match {
+      case data: JsonElement if data.isJsonObject => Some(data.getAsJsonObject)
+      case _ => None
+    }
+
+  /** False for Scala.js and Scala Native targets. */
+  private[bsp] def isJvmTarget(target: BuildTarget): Boolean =
+    dataOf(target).flatMap(data => Option(data.get("platform"))).filter(_.isJsonPrimitive)
+      .forall(_.getAsInt == ScalaPlatform.JVM.getValue)
+
+  /** JDK of a target: Scala targets nest it in `jvmBuildTarget`, Java targets have it directly. */
+  private[bsp] def javaHomeOf(target: BuildTarget): Option[os.Path] =
+    dataOf(target).flatMap { data =>
+      val jvm = Option(data.get("jvmBuildTarget")).filter(_.isJsonObject).map(_.getAsJsonObject).getOrElse(data)
+      Option(jvm.get("javaHome")).filter(_.isJsonPrimitive).map(_.getAsString)
+    }.flatMap(toPath).filter(home => os.isDir(home / "bin"))
 
   private def targetIdsForUri(
       uri: String, targetToSourceRoots: Map[BuildTargetIdentifier, List[String]]

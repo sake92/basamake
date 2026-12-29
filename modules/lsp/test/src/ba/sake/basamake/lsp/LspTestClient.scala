@@ -38,9 +38,20 @@ final class LspTestClient private (
     timings.foreach { case (n, ms) => println(f"  $n%-24s $ms%5d ms") }
   }
 
-  def initialize(): Unit = {
+  def initialize(runCommands: Boolean = false): Unit = {
+    val params = new InitializeParams()
+    if (runCommands) {
+      val options = new com.google.gson.JsonObject()
+      options.addProperty("runCommands", true)
+      params.setInitializationOptions(options)
+      val workspace = new WorkspaceClientCapabilities()
+      workspace.setCodeLens(new CodeLensWorkspaceCapabilities(true))
+      val clientCaps = new ClientCapabilities()
+      clientCaps.setWorkspace(workspace)
+      params.setCapabilities(clientCaps)
+    }
     measure("initialize") {
-      val caps = proxy.initialize(new InitializeParams()).get(30, TimeUnit.SECONDS).getCapabilities
+      val caps = proxy.initialize(params).get(30, TimeUnit.SECONDS).getCapabilities
       // Full capability contract — subsumes the deleted LspTransportTest assertions.
       require(caps.getTextDocumentSync.getLeft == TextDocumentSyncKind.Full, "Full sync expected")
       require(caps.getDefinitionProvider != null && caps.getDefinitionProvider.getLeft.booleanValue(), "definition capability expected")
@@ -50,6 +61,7 @@ final class LspTestClient private (
       val didRename = caps.getWorkspace.getFileOperations.getDidRename
       require(didRename != null && didRename.getFilters != null && !didRename.getFilters.isEmpty,
         "didRename filters must be advertised (vscode-languageclient ignores filter-less registrations)")
+      require((caps.getCodeLensProvider != null) == runCommands, "code lenses only for clients that can run them")
     }
     proxy.initialized(new InitializedParams())
   }
@@ -132,6 +144,30 @@ final class LspTestClient private (
       if (result.isRight) result.getRight
       else new CompletionList(false, result.getLeft)
     }
+
+  def codeLenses(relPath: String): List[CodeLens] =
+    proxy.getTextDocumentService.codeLens(new CodeLensParams(new TextDocumentIdentifier(uriOf(relPath))))
+      .get(60, TimeUnit.SECONDS).asScala.toList
+
+  def codeLensRefreshes: Int = client.codeLensRefreshes.get()
+
+  /** What the editor does on a click: resolve the lens' first target. Left = error shown to the user. */
+  def resolveRun(lens: CodeLens): Either[String, com.google.gson.JsonObject] = {
+    val lensArg = lens.getCommand.getArguments.get(0).asInstanceOf[com.google.gson.JsonObject]
+    val arg = new com.google.gson.JsonObject()
+    arg.add("uri", lensArg.get("uri"))
+    arg.add("mainClass", lensArg.get("mainClass"))
+    arg.add("target", lensArg.getAsJsonArray("targets").get(0).getAsJsonObject.get("id"))
+    try {
+      // lsp4j decodes an untyped result into maps and lists
+      val result = proxy.getWorkspaceService
+        .executeCommand(new ExecuteCommandParams("basamake.resolveRun", java.util.List.of(arg)))
+        .get(300, TimeUnit.SECONDS)
+      Right(new com.google.gson.Gson().toJsonTree(result).getAsJsonObject)
+    } catch {
+      case e: java.util.concurrent.ExecutionException => Left(e.getCause.getMessage)
+    }
+  }
 
   /** Write a file directly on disk — NOT through the LSP. Simulates external
     * tooling (terminal vim / git checkout / echo >> file); the file watcher

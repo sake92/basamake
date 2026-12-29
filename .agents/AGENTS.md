@@ -84,6 +84,13 @@ There is no type inference in source-parse mode. A member selection resolves whe
 
 `BspManager` discovers `.bsp/*.json` lazily via `BspDiscovery` + `WatchFilter`; first LSP-side poke calls `BspConnection.ensureConnected()` (spawnLock = ReentrantLock; volatile `spawning` flag; pending-compile queue in CopyOnWriteArrayList drained after spawn). Events flow through ONE `BspEvents` interface; connection-scoped events carry `BspConnectionId`; `buildTargetDidChange` on a connection triggers a dependencySources refresh on that same connection (routed by the manager). `BspWatcher` owns the file watcher + .bsp debounce; `WatchFilter` owns the gitignore engine (exempts `.bsp`); manager handles .bsp attach/detach batches.
 
+## Running main classes
+
+- Clients opt in with initializationOptions `{"runCommands": true}`; only then are code lenses advertised and main classes requested. Wire format: `RunLenses.scala`
+- Main classes come from BSP `scalaMainClasses`, cached per JVM target. It is asked only right after a compile, because sbt compiles in order to answer it. With `autoCompile=false` that means after external SemanticDB changes, and only if no source is newer than that output. `codeLens` itself makes no RPC
+- `WorkspaceIndex.mainClassDefinition` only maps a reported class name to its line
+- `basamake.resolveRun` compiles the target (on the connection's compile thread, also with `autoCompile=false`), then asks `jvmRunEnvironment`. The editor starts the process itself, so it owns the terminal, stdin and Ctrl+C
+
 ## Logging & stdout
 
 - `LoggingUtils.configureFileLogging(projectRoot)` — programmatic (no `logback.xml`); **one FILE appender → `.basamake/logs/basamake.log`**, no console appender. Reconfiguration-safe (detaches the old FILE appender). Called from `Main.run()` with the workspace path. `WorkspaceRelativeLayout` strips the workspace prefix from paths and `file:` URIs in every message, so log calls just print absolute `os.Path`s
