@@ -1,5 +1,6 @@
 package ba.sake.basamake.index.indexing
 
+import ba.sake.basamake.RepoRoot
 import munit.FunSuite
 import scala.jdk.CollectionConverters.*
 import ba.sake.basamake.index.InMemorySymbolTable
@@ -18,7 +19,7 @@ final class RecordingProgressListener extends IndexingProgressListener {
 class WorkspaceIndexProgressTest extends FunSuite {
 
   private def freshRoot(prefix: String): os.Path = {
-    val root = os.pwd / "tmp" / s"$prefix-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"$prefix-${System.currentTimeMillis()}"
     os.makeDir.all(root)
     root
   }

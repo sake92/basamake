@@ -1,5 +1,6 @@
 package ba.sake.basamake.index.indexing
 
+import ba.sake.basamake.RepoRoot
 import munit.FunSuite
 import java.util.zip.{ZipOutputStream, ZipEntry}
 import java.io.FileOutputStream
@@ -8,7 +9,7 @@ class SourceJarIndexerTest extends FunSuite, TestCacheRoot {
 
   // committed fixture — see test/resources/jars/
   private val commonsNetSourcesJar =
-    os.pwd / "test" / "resources" / "jars" / "commons-net-3.9.0-sources.jar"
+    RepoRoot.path / "test" / "resources" / "jars" / "commons-net-3.9.0-sources.jar"
 
   // JDK sources — resolved from the running JVM, never a hardcoded path
   private val jdkSrcZip =
