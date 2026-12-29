@@ -400,9 +400,12 @@ class BspManager (
       Option(connections.get(BspConnectionId(spec.path.toString))).foreach(_.refreshMainClasses(targetIds))
     }
 
+  override def onHandshakeSources(sources: HandshakeSources, connId: BspConnectionId): Unit =
+    if (mainClassesListener.isDefined) Option(connections.get(connId)).foreach(_.onHandshakeSources(sources))
+
   override def onMainClassesChanged(): Unit = mainClassesListener.foreach(_.apply())
 
-  /** Main classes of the build targets owning `uri`, as of their last compile. */
+  /** Main classes of the build targets owning `uri`, as of their last compile (possibly in an earlier session). */
   def mainClassesFor(uri: String): List[RunnableMain] =
     router.route(uri).flatMap(id => Option(connections.get(id))).toList.flatMap(_.mainClassesFor(uri))
 

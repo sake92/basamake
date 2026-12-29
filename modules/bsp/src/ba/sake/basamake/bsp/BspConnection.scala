@@ -65,8 +65,17 @@ class BspConnection (
 
   @volatile private var capabilities = new BuildServerCapabilities()
   @volatile private var targetsById: Map[BuildTargetIdentifier, BuildTarget] = Map.empty
-  /** target → main classes the build server reported after its last compile. */
+  /** Targets saved by an earlier session, used until the handshake provides live ones. */
+  private val persistedTargets: List[BspTargetInfo] = loadPersistedTargets()
+  /** target → main classes the build server reported after its last compile, starting with the saved ones. */
   private val mainClassesByTarget = new ConcurrentHashMap[BuildTargetIdentifier, List[String]]()
+  persistedTargets.filter(_.mainClasses.nonEmpty).foreach(t => mainClassesByTarget.put(new BuildTargetIdentifier(t.id), t.mainClasses))
+
+  /** Set while the handshake is past its sources but not finished. */
+  @volatile private var handshakeServer: Option[BuildServer & ScalaBuildServer] = None
+  /** Files whose compile was requested before the connection was ready: they are compiled early, for their main classes. */
+  private val earlyMainClassUris = ConcurrentHashMap.newKeySet[String]()
+  private val writeLock = new java.util.concurrent.locks.ReentrantLock()
 
   /** Targets whose main classes must be re-read after an external compile, and the request count (debounce). */
   private val externalCompiles = new java.util.concurrent.atomic.AtomicLong()
@@ -83,17 +92,17 @@ class BspConnection (
   private val pendingCompileTargets = new ConcurrentHashMap[BuildTargetIdentifier, java.lang.Long]()
   @volatile private var autoCompile = spec.autoCompile
   private val compileGeneration = new java.util.concurrent.atomic.AtomicLong()
-  private lazy val cachedSemanticdbRoots: List[SemanticdbDirs] = {
+
+  private def loadPersistedTargets(): List[BspTargetInfo] = {
     val dataFile = spec.workspaceRoot / ".basamake" / "bsp" / BspConnectionSpec.dirName(spec) / "data.json"
     try {
       if (os.isFile(dataFile)) os.read(dataFile).parseJson[BspTargetData].targets
-        .map(t => SemanticdbDirs(t.sourceRootDir, t.semanticdbDir))
       else Nil
-    } catch { case e: Exception => logger.debug(s"Failed to load SemanticDB roots: ${e.getMessage}"); Nil }
+    } catch { case e: Exception => logger.debug(s"Failed to load saved BSP targets: ${e.getMessage}"); Nil }
   }
 
   def semanticdbRoots: List[SemanticdbDirs] = {
-    if (semanticdbDirByTarget.isEmpty) cachedSemanticdbRoots
+    if (semanticdbDirByTarget.isEmpty) persistedTargets.map(t => SemanticdbDirs(t.sourceRootDir, t.semanticdbDir))
     else semanticdbDirByTarget.toList.map { case (tid, dir) =>
       SemanticdbDirs(sourceRootDirByTarget.getOrElse(tid, spec.workspaceRoot), dir)
     }
@@ -151,6 +160,8 @@ class BspConnection (
           throw e
       } finally {
         spawning = false
+        handshakeServer = None
+        earlyMainClassUris.clear()
       }
     } finally {
       spawnLock.unlock()
@@ -193,6 +204,8 @@ class BspConnection (
     if (closed) return
     if (!autoCompile) { poke(); return }
     if (!alive) {
+      earlyMainClassUris.add(uri)
+      requestEarlyMainClasses()
       if (spawning) {
         // targets are unknown until the first handshake completes
         pendingCompileUris.add(uri)
@@ -262,13 +275,22 @@ class BspConnection (
 
   // ---- running main classes ----
 
-  /** Main classes of the JVM targets owning `uri`. Cached, no RPC. */
+  /** Main classes of the JVM targets owning `uri`. Cached, no RPC; works before the
+    * connection is up, from what an earlier session saved. */
   def mainClassesFor(uri: String): List[RunnableMain] = {
+    val live = sourceDirsByTarget
+    val sourceDirs =
+      if (live.nonEmpty) live
+      else persistedTargets.map(t => new BuildTargetIdentifier(t.id) -> t.sourceDirs).toMap
     for {
-      tid <- BspConnection.targetIdsForUri(uri, sourceDirsByTarget)
+      tid <- BspConnection.targetIdsForUri(uri, sourceDirs)
       className <- mainClassesByTarget.getOrDefault(tid, Nil)
-    } yield RunnableMain(tid, targetsById.get(tid).flatMap(t => Option(t.getDisplayName)).getOrElse(tid.getUri), className)
+    } yield RunnableMain(tid, displayNameOf(tid).getOrElse(tid.getUri), className)
   }
+
+  private def displayNameOf(tid: BuildTargetIdentifier): Option[String] =
+    targetsById.get(tid).flatMap(t => Option(t.getDisplayName))
+      .orElse(persistedTargets.find(_.id == tid.getUri).flatMap(_.displayName))
 
   def hasMainClasses: Boolean = mainClassesByTarget.values().asScala.exists(_.nonEmpty)
 
@@ -276,25 +298,62 @@ class BspConnection (
     * after a compile: sbt compiles the targets to answer. Does not wait — some
     * servers never answer requests they don't support. */
   def refreshMainClasses(targetIds: List[BuildTargetIdentifier]): Unit = {
-    val jvmTargets = targetIds.filter(tid => targetsById.get(tid).forall(BspConnection.isJvmTarget))
     buildServer match {
-      case Some(server: ScalaBuildServer) if alive && jvmTargets.nonEmpty && capabilities.getRunProvider != null =>
-        // deprecated in favor of jvmRunEnvironment, whose mainClasses sbt and scala-cli leave empty
-        server.buildTargetScalaMainClasses(new ScalaMainClassesParams(jvmTargets.asJava))
-          .orTimeout(spec.compileTimeoutSec, TimeUnit.SECONDS)
-          .whenComplete { (result, error) =>
-            if (error != null) logger.debug(s"scalaMainClasses failed: ${error.getMessage}")
-            else {
-              val changes = Option(result.getItems).toList.flatMap(_.asScala).map { item =>
-                val classNames = Option(item.getClasses).toList.flatMap(_.asScala).map(_.getClassName).distinct
-                mainClassesByTarget.put(item.getTarget, classNames) != classNames
-              }
-              if (changes.contains(true)) events.onMainClassesChanged()
-            }
-          }
+      case Some(server: ScalaBuildServer) if alive => fetchMainClasses(server, targetIds)
       case _ => ()
     }
   }
+
+  private def fetchMainClasses(server: ScalaBuildServer, targetIds: List[BuildTargetIdentifier]): Unit = {
+    val jvmTargets = targetIds.filter(tid => targetsById.get(tid).forall(BspConnection.isJvmTarget))
+    if (jvmTargets.nonEmpty && capabilities.getRunProvider != null) {
+      // deprecated in favor of jvmRunEnvironment, whose mainClasses sbt and scala-cli leave empty
+      server.buildTargetScalaMainClasses(new ScalaMainClassesParams(jvmTargets.asJava))
+        .orTimeout(spec.compileTimeoutSec, TimeUnit.SECONDS)
+        .whenComplete { (result, error) =>
+          if (error != null) logger.debug(s"scalaMainClasses failed: ${error.getMessage}")
+          else {
+            val changes = Option(result.getItems).toList.flatMap(_.asScala).map { item =>
+              val classNames = Option(item.getClasses).toList.flatMap(_.asScala).map(_.getClassName).distinct
+              mainClassesByTarget.put(item.getTarget, classNames) != classNames
+            }
+            if (changes.contains(true)) {
+              events.onMainClassesChanged()
+              // before that, not everything to save is known; the end of the handshake saves it
+              if (alive) writeTargetData()
+            }
+          }
+        }
+    }
+  }
+
+  /** The rest of the handshake can take minutes while the build server compiles all
+    * modules. Main classes of the open files need only their own modules. */
+  private[bsp] def onHandshakeSources(handshake: HandshakeSources): Unit = {
+    capabilities = handshake.capabilities
+    targetsById = BspConnection.targetsById(handshake.targets)
+    sourceDirsByTarget = BspConnection.extractTargetSourceDirs(handshake.sources)
+    handshakeServer = Some(handshake.buildServer)
+    requestEarlyMainClasses()
+  }
+
+  /** Compiles the modules of the files opened so far, then asks for their main classes:
+    * deder answers from existing class files. Does not block the handshake, nor the
+    * compile thread in case the build server dies. The compile after the handshake
+    * still runs, to update the index. */
+  private def requestEarlyMainClasses(): Unit =
+    handshakeServer.foreach { server =>
+      val uris = earlyMainClassUris.asScala.toList.filter(earlyMainClassUris.remove)
+      val targetIds = uris.flatMap(BspConnection.targetIdsForUri(_, sourceDirsByTarget)).distinct
+      if (autoCompile && targetIds.nonEmpty) {
+        server.buildTargetCompile(new CompileParams(targetIds.asJava))
+          .orTimeout(spec.compileTimeoutSec, TimeUnit.SECONDS)
+          .whenComplete { (result, error) =>
+            if (error != null) logger.debug(s"Compile during the handshake failed: ${error.getMessage}")
+            else if (result.getStatusCode == StatusCode.OK) fetchMainClasses(server, targetIds)
+          }
+      }
+    }
 
   /** The semanticdb output of these roots was (or may have been) rewritten by an external compiler.
     * Class files can land a bit later than semanticdb, so wait before asking. */
@@ -337,6 +396,10 @@ class BspConnection (
     val buildTool = spec.content.name
     try {
       poke()
+      if (!alive) { // poke does not wait for a handshake started by someone else
+        spawnLock.lock()
+        spawnLock.unlock()
+      }
       buildServer match {
         case _ if !alive => Left(s"Not connected to $buildTool.")
         case Some(server: JvmBuildServer) if java.lang.Boolean.TRUE == capabilities.getJvmRunEnvironmentProvider =>
@@ -414,7 +477,7 @@ class BspConnection (
     scalaVersionByTarget = BspConnection.extractScalaVersions(result.targets)
     scalacOptionsByTarget = BspConnection.scalacOptionsByTarget(result.scalacOptions)
     capabilities = result.capabilities
-    targetsById = Option(result.targets.getTargets).toList.flatMap(_.asScala).map(t => t.getId -> t).toMap
+    targetsById = BspConnection.targetsById(result.targets)
   }
 
   private def drainPendingCompiles(): Unit = {
@@ -486,6 +549,7 @@ class BspConnection (
     * Defensive: a target missing from scalacOptions (common before its first
     * compile) falls back to defaults instead of throwing away persistence. */
   private def writeTargetData(): Unit = {
+    writeLock.lock() // compiles and main class answers finish on different threads
     try {
       val dirName = BspConnectionSpec.dirName(spec)
       val dataDir = spec.workspaceRoot / ".basamake" / "bsp" / dirName
@@ -495,9 +559,11 @@ class BspConnection (
           BspTargetInfo(
             id = tid.getUri,
             sourceRootDir = sourceRootDirByTarget.getOrElse(tid, spec.workspaceRoot),
-          //  sourceDirs = sourceDirsByTarget.getOrElse(tid, Nil),
             semanticdbDir = semanticdbDirByTarget.getOrElse(tid, classDirectoryByTarget.getOrElse(tid, spec.workspaceRoot)),
-            dependencySources = dependencySourcesByTarget.getOrElse(tid, Nil).map(_.toString)
+            dependencySources = dependencySourcesByTarget.getOrElse(tid, Nil).map(_.toString),
+            sourceDirs = sourceDirsByTarget.getOrElse(tid, Nil),
+            displayName = displayNameOf(tid),
+            mainClasses = mainClassesByTarget.getOrDefault(tid, Nil)
           )
         }
       val bspFileRel = try spec.path.relativeTo(spec.workspaceRoot).toString
@@ -507,7 +573,7 @@ class BspConnection (
       logger.debug(s"Wrote BSP target data to $dataDir")
     } catch {
       case e: Exception => logger.warn(s"Failed to write BSP target data: ${e.getMessage}")
-    }
+    } finally { writeLock.unlock() }
   }
 
   /** Dependency sources persisted in this connection's own data.json (previous
@@ -800,6 +866,9 @@ object BspConnection {
         case _ => None
       }
     }.toMap
+
+  private def targetsById(result: WorkspaceBuildTargetsResult): Map[BuildTargetIdentifier, BuildTarget] =
+    Option(result.getTargets).toList.flatMap(_.asScala).map(t => t.getId -> t).toMap
 
   private def dataOf(target: BuildTarget): Option[com.google.gson.JsonObject] =
     target.getData match {

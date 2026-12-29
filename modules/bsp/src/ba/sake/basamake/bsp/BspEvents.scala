@@ -23,6 +23,10 @@ trait BspEvents {
   def onConnectionSucceeded(spec: BspConnectionSpec, targetCount: Int): Unit = ()
   def onConnectionFailed(spec: BspConnectionSpec, error: String): Unit = ()
 
+  // Mid-handshake: targets and sources are known, but the slower requests (dependency
+  // sources, compiler options) may still take minutes if the server is busy compiling.
+  def onHandshakeSources(sources: HandshakeSources, connId: BspConnectionId): Unit = ()
+
   // After-compile hook — fired by BspConnection under its connection lock;
   // forwards per-target (sourceRootDir, semanticdbDir) pairs to WorkspaceIndex.invalidate.
   def onAfterCompile(roots: List[SemanticdbDirs]): Unit = ()

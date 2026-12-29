@@ -17,15 +17,16 @@ class BspRunTest extends FunSuite {
     val compiles = new AtomicInteger()
     val mainRequests = new java.util.concurrent.CopyOnWriteArrayList[List[BuildTargetIdentifier]]()
     @volatile var compileStatus = StatusCode.OK
+    @volatile var mainClasses = List("a.Main")
     override def buildTargetCompile(p: CompileParams) = {
       compiles.incrementAndGet()
       CompletableFuture.completedFuture(new CompileResult(compileStatus))
     }
     override def buildTargetScalaMainClasses(p: ScalaMainClassesParams) = {
       mainRequests.add(p.getTargets.asScala.toList)
-      val main = new ScalaMainClass("a.Main", java.util.List.of(), java.util.List.of())
+      val mains = mainClasses.map(new ScalaMainClass(_, java.util.List.of(), java.util.List.of())).asJava
       CompletableFuture.completedFuture(new ScalaMainClassesResult(
-        p.getTargets.asScala.map(t => new ScalaMainClassesItem(t, java.util.List.of(main))).asJava))
+        p.getTargets.asScala.map(t => new ScalaMainClassesItem(t, mains)).asJava))
     }
     override def buildTargetScalaTestClasses(p: ScalaTestClassesParams) = new CompletableFuture()
     override def buildTargetJvmTestEnvironment(p: JvmTestEnvironmentParams) = new CompletableFuture()
@@ -36,7 +37,7 @@ class BspRunTest extends FunSuite {
         new JvmEnvironmentItem(t, java.util.List.of("file:///libs/a.jar"), java.util.List.of("-Xmx1g"), "/work", java.util.Map.of("K", "V"))).asJava))
   }
 
-  private def withConnection(autoCompile: Boolean, runEnvironment: Boolean = true)(test: (BspConnection, RunServer, os.Path) => Unit): Unit = {
+  private def withConnection(autoCompile: Boolean, runEnvironment: Boolean = true, handshake: (() => BspConnection, HandshakeSources) => Unit = (_, _) => (), sessions: Int = 1)(test: (BspConnection, RunServer, os.Path) => Unit): Unit = {
     val root = os.temp.dir(prefix = "bsp-run-")
     val server = new RunServer
     val capabilities = new BuildServerCapabilities()
@@ -50,35 +51,40 @@ class BspRunTest extends FunSuite {
       res
     }
     val ids = List(jvm, js)
-    lazy val conn: BspConnection = new BspConnection(
-      BspConnectionSpec(BspDiscoveryFile("fake", List("true")), root / ".bsp" / "fake.json", workspaceRoot = root, autoCompile = autoCompile),
-      () => HandshakeResult(
-        new FakeProcess {
-          override def isAlive = true
-          override def onExit() = new CompletableFuture[java.lang.Process]()
+    val sources = new SourcesResult(ids.map(id => new SourcesItem(id,
+      java.util.List.of(new SourceItem(root.toNIO.toUri.toString, SourceItemKind.DIRECTORY, false)))).asJava)
+    val targets = new WorkspaceBuildTargetsResult(java.util.List.of(target(jvm, 1), target(js, 2)))
+    def session(): Unit = {
+      lazy val conn: BspConnection = new BspConnection(
+        BspConnectionSpec(BspDiscoveryFile("fake", List("true")), root / ".bsp" / "fake.json", workspaceRoot = root, autoCompile = autoCompile),
+        () => {
+          handshake(() => conn, HandshakeSources(server, sources, targets, capabilities))
+          HandshakeResult(
+          new FakeProcess {
+            override def isAlive = true
+            override def onExit() = new CompletableFuture[java.lang.Process]()
+          },
+          server,
+          sources,
+          new DependencySourcesResult(java.util.List.of()),
+          new ScalacOptionsResult(ids.map(id => new ScalacOptionsItem(id, java.util.List.of(), java.util.List.of(),
+            (root / "out" / id.getUri.stripPrefix("//")).toNIO.toUri.toString)).asJava),
+          targets = targets,
+          capabilities = capabilities
+        )},
+        _ => (),
+        new BspEvents {
+          def onDiagnostics(p: PublishDiagnosticsParams, id: BspConnectionId): Unit = ()
+          override def onTargetsCompiled(spec: BspConnectionSpec, targetIds: List[BuildTargetIdentifier]): Unit =
+            conn.refreshMainClasses(targetIds)
         },
-        server,
-        new SourcesResult(ids.map(id => new SourcesItem(id,
-          java.util.List.of(new SourceItem(root.toNIO.toUri.toString, SourceItemKind.DIRECTORY, false)))).asJava),
-        new DependencySourcesResult(java.util.List.of()),
-        new ScalacOptionsResult(ids.map(id => new ScalacOptionsItem(id, java.util.List.of(), java.util.List.of(),
-          (root / "out" / id.getUri.stripPrefix("//")).toNIO.toUri.toString)).asJava),
-        targets = new WorkspaceBuildTargetsResult(java.util.List.of(target(jvm, 1), target(js, 2))),
-        capabilities = capabilities
-      ),
-      _ => (),
-      new BspEvents {
-        def onDiagnostics(p: PublishDiagnosticsParams, id: BspConnectionId): Unit = ()
-        override def onTargetsCompiled(spec: BspConnectionSpec, targetIds: List[BuildTargetIdentifier]): Unit =
-          conn.refreshMainClasses(targetIds)
-      },
-      debounceMs = 10
-    )
-    try test(conn, server, root)
-    finally {
-      conn.shutdown()
-      os.remove.all(root)
+        debounceMs = 10
+      )
+      try test(conn, server, root)
+      finally conn.shutdown()
     }
+    try (1 to sessions).foreach(_ => session())
+    finally os.remove.all(root)
   }
 
   private def awaitCondition(condition: => Boolean): Unit = {
@@ -96,6 +102,66 @@ class BspRunTest extends FunSuite {
       awaitCondition(server.compiles.get() == 2 && conn.hasMainClasses)
       assertEquals(conn.mainClassesFor(uri), List(RunnableMain(jvm, "jvm", "a.Main")))
       assertEquals(server.mainRequests.asScala.toList, List(List(jvm)))
+    }
+  }
+
+  test("main classes of the requested file are known before the handshake ends") {
+    val finishHandshake = new CompletableFuture[Unit]()
+    withConnection(autoCompile = true, handshake = (conn, sources) => {
+      conn().onHandshakeSources(sources)
+      finishHandshake.get(10, TimeUnit.SECONDS)
+    }) { (conn, server, root) =>
+      val uri = (root / "Main.scala").toNIO.toUri.toString
+      Thread.ofVirtual().start(() => conn.requestCompile(uri))
+      try {
+        awaitCondition(conn.hasMainClasses)
+        assertEquals(conn.mainClassesFor(uri), List(RunnableMain(jvm, "jvm", "a.Main")))
+        assertEquals(server.compiles.get(), 1)
+        // a click on the lens waits for the connection
+        val run = CompletableFuture.supplyAsync(() => conn.resolveRun(jvm, "a.Main"))
+        Thread.sleep(200)
+        assert(!run.isDone)
+        finishHandshake.complete(())
+        assert(run.get(10, TimeUnit.SECONDS).isRight)
+      } finally finishHandshake.complete(())
+    }
+  }
+
+  test("a failed compile during the handshake keeps the known main classes") {
+    var session = 0
+    withConnection(autoCompile = true, sessions = 2, handshake = (conn, sources) => if (session == 2) conn().onHandshakeSources(sources)) { (conn, server, root) =>
+      session += 1
+      val uri = (root / "Main.scala").toNIO.toUri.toString
+      if (session == 2) {
+        server.mainClasses = Nil
+        server.compileStatus = StatusCode.ERROR
+      }
+      val requestsBefore = server.mainRequests.size
+      val compilesBefore = server.compiles.get()
+      conn.requestCompile(uri)
+      if (session == 1) awaitCondition(conn.mainClassesFor(uri).nonEmpty)
+      else {
+        // once during the handshake, then once per target
+        awaitCondition(server.compiles.get() == compilesBefore + 3)
+        assertEquals(server.mainRequests.size, requestsBefore)
+        assert(conn.mainClassesFor(uri).nonEmpty)
+      }
+    }
+  }
+
+  test("main classes are known in the next session without connecting") {
+    var session = 0
+    withConnection(autoCompile = true, sessions = 2) { (conn, server, root) =>
+      session += 1
+      val uri = (root / "Main.scala").toNIO.toUri.toString
+      if (session == 1) {
+        conn.requestCompile(uri)
+        val saved = root / ".basamake" / "bsp"
+        awaitCondition(os.exists(saved) && os.walk(saved).filter(_.last == "data.json").exists(os.read(_).contains("a.Main")))
+      } else {
+        assertEquals(conn.mainClassesFor(uri), List(RunnableMain(jvm, "jvm", "a.Main")))
+        assertEquals(server.mainRequests.size, 1)
+      }
     }
   }
 
