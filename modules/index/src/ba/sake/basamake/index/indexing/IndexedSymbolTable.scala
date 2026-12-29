@@ -283,15 +283,17 @@ class IndexedSymbolTable(
         try {
           SourceJarIndexer.classesJarOf(src).foreach { classesJar =>
             val pkgs = SourceJarIndexer.packagesOfClassesJar(classesJar)
-            if pkgs.nonEmpty && !isFullyIndexed(fingerprint) then {
-              CacheMetadata.save(cacheDir(fingerprint), CacheMetadata(
-                sourcePath = src.toString,
-                sourceSize = os.size(src),
-                sourceMtime = os.mtime(src),
-                packages = pkgs.toList.sorted,
-                indexed = false,
-                formatVersion = CacheMetadata.FormatVersion
-              ))
+            SourceJarIndexer.unlessIndexing(fingerprint) {
+              if pkgs.nonEmpty && !isFullyIndexed(fingerprint) then {
+                CacheMetadata.save(cacheDir(fingerprint), CacheMetadata(
+                  sourcePath = src.toString,
+                  sourceSize = os.size(src),
+                  sourceMtime = os.mtime(src),
+                  packages = pkgs.toList.sorted,
+                  indexed = false,
+                  formatVersion = CacheMetadata.FormatVersion
+                ))
+              }
             }
           }
         } catch {
