@@ -20,6 +20,14 @@ final case class HandshakeResult(
     capabilities: BuildServerCapabilities = new BuildServerCapabilities()
 )
 
+/** What is known early in the handshake, enough to ask for main classes. */
+final case class HandshakeSources(
+    buildServer: BuildServer & ScalaBuildServer,
+    sources: SourcesResult,
+    targets: WorkspaceBuildTargetsResult,
+    capabilities: BuildServerCapabilities
+)
+
 /** The build server process ended before it answered the handshake. */
 final class BuildServerExitedException(exitCode: Int, stderrTail: String, stderrLog: os.Path)
     extends RuntimeException(
@@ -116,17 +124,25 @@ object BspHandshake extends StrictLogging {
       val dependencySourcesParams = new DependencySourcesParams(targetIds.asJava)
       val depSourcesFuture = remoteProxy.buildTargetDependencySources(dependencySourcesParams)
 
+      // Query language-specific options for SemanticDB target dirs. Either
+      // extension can be unsupported; source-only indexing remains available.
+      logger.debug("Requesting buildTargetScalacOptions and buildTargetJavacOptions...")
+      val scalacOptionsFuture = Option.when(scalaTargets.nonEmpty)(
+        remoteProxy.buildTargetScalacOptions(new ScalacOptionsParams(scalaTargets.asJava)))
+      val javacOptionsFuture = Option.when(javaTargets.nonEmpty)(
+        remoteProxy.buildTargetJavacOptions(new JavacOptionsParams(javaTargets.asJava)))
+
       val sourcesResult = await(sourcesFuture)
       logger.debug("buildTargetSources OK")
+      // Only after all handshake requests are sent: a receiver may ask for a
+      // compile, and servers that answer in order (sbt) would delay the handshake.
+      events.onHandshakeSources(HandshakeSources(remoteProxy, sourcesResult, targetsResult, capabilities), connId)
 
       val dependencySourcesResult = await(depSourcesFuture)
       logger.debug("buildTargetDependencySources OK")
 
-      // Query language-specific options for SemanticDB target dirs. Either
-      // extension can be unsupported; source-only indexing remains available.
-      logger.debug("Requesting buildTargetScalacOptions...")
-      val scalacOptionsResult = if (scalaTargets.isEmpty) new ScalacOptionsResult(java.util.Collections.emptyList()) else try {
-        await(remoteProxy.buildTargetScalacOptions(new ScalacOptionsParams(scalaTargets.asJava)))
+      val scalacOptionsResult = try {
+        scalacOptionsFuture.map(await).getOrElse(new ScalacOptionsResult(java.util.Collections.emptyList()))
       } catch {
         case e: BuildServerExitedException => throw e
         case e: Exception =>
@@ -135,9 +151,8 @@ object BspHandshake extends StrictLogging {
       }
       logger.debug("buildTargetScalacOptions OK")
 
-      logger.debug("Requesting buildTargetJavacOptions...")
-      val javacOptionsResult = if (javaTargets.isEmpty) new JavacOptionsResult(java.util.Collections.emptyList()) else try {
-        await(remoteProxy.buildTargetJavacOptions(new JavacOptionsParams(javaTargets.asJava)))
+      val javacOptionsResult = try {
+        javacOptionsFuture.map(await).getOrElse(new JavacOptionsResult(java.util.Collections.emptyList()))
       } catch {
         case e: BuildServerExitedException => throw e
         case e: Exception =>
