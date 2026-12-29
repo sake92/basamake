@@ -1,5 +1,6 @@
 package ba.sake.basamake.index.indexing
 
+import ba.sake.basamake.RepoRoot
 import munit.FunSuite
 import ba.sake.basamake.index.{SymbolTable, InMemorySymbolTable, SymbolDefinition}
 import scala.meta.internal.semanticdb.{Language, Schema, TextDocument, TextDocuments, Range => SdbRange, SymbolOccurrence}
@@ -34,7 +35,7 @@ class WorkspaceIndexInvalidateTest extends FunSuite {
     * @return fixture root
     */
   private def buildSbtLikeFixture(): os.Path = {
-    val root = os.pwd / "tmp" / s"semdb-invalidate-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"semdb-invalidate-${System.currentTimeMillis()}"
     SemanticdbTestFixtures.writeUtilsMainFixture(root)
     root
   }
@@ -261,7 +262,7 @@ class WorkspaceIndexInvalidateTest extends FunSuite {
 
   test("invalidate: semanticdb roots inside a nested repo are skipped") {
     val fixture = buildSbtLikeFixture()
-    val outer = os.pwd / "tmp" / s"semdb-nested-${System.currentTimeMillis()}"
+    val outer = RepoRoot.path / "tmp" / s"semdb-nested-${System.currentTimeMillis()}"
     os.makeDir.all(outer)
     try {
       os.makeDir.all(outer / ".git")
@@ -280,7 +281,7 @@ class WorkspaceIndexInvalidateTest extends FunSuite {
 
   test("initialize with roots: nested repo semanticdb roots are skipped") {
     val fixture = buildSbtLikeFixture()
-    val outer = os.pwd / "tmp" / s"semdb-nested-${System.currentTimeMillis()}"
+    val outer = RepoRoot.path / "tmp" / s"semdb-nested-${System.currentTimeMillis()}"
     os.makeDir.all(outer)
     try {
       os.makeDir.all(outer / ".git")
@@ -299,7 +300,7 @@ class WorkspaceIndexInvalidateTest extends FunSuite {
 
   test("initialize with roots: pairs resolving into a nested repo are rejected") {
     val fixture = buildSbtLikeFixture()
-    val outer = os.pwd / "tmp" / s"semdb-nested-${System.currentTimeMillis()}"
+    val outer = RepoRoot.path / "tmp" / s"semdb-nested-${System.currentTimeMillis()}"
     os.makeDir.all(outer)
     try {
       os.makeDir.all(outer / ".git")

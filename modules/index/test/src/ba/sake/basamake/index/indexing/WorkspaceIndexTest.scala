@@ -1,5 +1,6 @@
 package ba.sake.basamake.index.indexing
 
+import ba.sake.basamake.RepoRoot
 import munit.FunSuite
 import ba.sake.basamake.index.*
 import scala.meta.internal.semanticdb.{Language, Schema, SymbolInformation, TextDocument, TextDocuments, Range => SdbRange, SymbolOccurrence}
@@ -198,11 +199,11 @@ class WorkspaceIndexTest extends FunSuite {
   }
 
   test("source-only fallback: WorkspaceIndex works without semanticdb") {
-    val root = os.pwd / "tmp" / s"source-only-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"source-only-${System.currentTimeMillis()}"
     try {
       val srcDir = root
       os.makeDir.all(srcDir)
-      val sbtSrc = os.pwd / "test" / "resources" / "examples" / "sbt" / "src" / "main" / "scala"
+      val sbtSrc = RepoRoot.path / "test" / "resources" / "examples" / "sbt" / "src" / "main" / "scala"
       val mainFile = srcDir / "Main.scala"
       val utilsFile = srcDir / "utils.scala"
       os.copy(sbtSrc / "Main.scala", mainFile)
@@ -651,7 +652,7 @@ class WorkspaceIndexTest extends FunSuite {
   }
 
   test("multiline semanticdb occurrence: cursor on any inner line matches (end-exclusive)") {
-    val root = os.pwd / "tmp" / s"multiline-range-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"multiline-range-${System.currentTimeMillis()}"
     try {
       val srcFile = root / "Main.scala"
       os.makeDir.all(root)
@@ -824,7 +825,7 @@ class WorkspaceIndexTest extends FunSuite {
     try {
       val (idx, _) = freshIndexAt(root)
       // a dep-style source OUTSIDE the workspace, opened via goto-def
-      val outsideDir = os.pwd / "tmp" / s"deps-outside-${System.currentTimeMillis()}"
+      val outsideDir = RepoRoot.path / "tmp" / s"deps-outside-${System.currentTimeMillis()}"
       os.makeDir.all(outsideDir)
       val outsideFile = outsideDir / "Keys.scala"
       os.write(outsideFile, "object Keys\n")
@@ -850,7 +851,7 @@ class WorkspaceIndexTest extends FunSuite {
     * Main.scala references `ext.getMsg()` — the SOURCE parser cannot resolve `ext`
     * (empty symbol), so `_empty_/utils.getMsg().` can ONLY come from semanticdb. */
   private def buildDirectPairingFixture(): os.Path = {
-    val root = os.pwd / "tmp" / s"direct-pair-${System.currentTimeMillis()}"
+    val root = RepoRoot.path / "tmp" / s"direct-pair-${System.currentTimeMillis()}"
     SemanticdbTestFixtures.writeUtilsMainFixture(root)
     root
   }

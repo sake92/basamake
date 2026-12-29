@@ -1,5 +1,6 @@
 package ba.sake.basamake.lsp
 
+import ba.sake.basamake.RepoRoot
 import java.net.URI
 import java.util.concurrent.TimeUnit
 import munit.FunSuite
@@ -8,9 +9,9 @@ import org.eclipse.lsp4j.*
 class BasamakeLanguageServerTest extends FunSuite {
 
   private def copyFixture(name: String, testName: String): os.Path = {
-    val src = os.pwd / "test" / "resources" / "examples" / name
+    val src = RepoRoot.path / "test" / "resources" / "examples" / name
     require(os.isDir(src), s"Test fixture not found: $src")
-    val dst = os.pwd / "tmp" / s"lsp-${sanitize(testName)}-${System.currentTimeMillis()}"
+    val dst = RepoRoot.path / "tmp" / s"lsp-${sanitize(testName)}-${System.currentTimeMillis()}"
     os.makeDir.all(dst)
     os.copy(src, dst, mergeFolders = true)
     // no JDK eager indexing in tests — it would write a minutes-long index into

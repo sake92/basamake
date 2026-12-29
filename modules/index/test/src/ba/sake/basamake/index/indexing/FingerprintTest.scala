@@ -1,12 +1,13 @@
 package ba.sake.basamake.index.indexing
 
+import ba.sake.basamake.RepoRoot
 import munit.FunSuite
 
 class FingerprintTest extends FunSuite {
 
   test("fixture jar without sibling pom → artifact_version + hash") {
     // repo fixture jar — no POM next to it, so the filename scheme is used
-    val jar = os.pwd / "test" / "resources" / "jars" / "commons-net-3.9.0-sources.jar"
+    val jar = RepoRoot.path / "test" / "resources" / "jars" / "commons-net-3.9.0-sources.jar"
     val fp = Fingerprint.fromJarPath(jar)
     assert(fp.startsWith("commons-net_3.9.0_"), s"unexpected fingerprint: $fp")
     assert(fp.matches("""^commons-net_3\.9\.0_[0-9a-f]{8}$"""), s"unexpected fingerprint: $fp")

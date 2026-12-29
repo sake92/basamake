@@ -1,5 +1,7 @@
 package ba.sake.basamake.index.indexing
 
+import ba.sake.basamake.RepoRoot
+
 /** Test helper: copies a named fixture from test/resources/examples/<name> into
   * a fresh ./tmp/<testName>-<timestamp>/ directory. Caller cleans up with
   * os.remove.all() in a finally block.
@@ -12,13 +14,13 @@ package ba.sake.basamake.index.indexing
 object TestFixture {
 
   private val examplesDir: os.Path =
-    os.pwd / "test" / "resources" / "examples"
+    RepoRoot.path / "test" / "resources" / "examples"
 
   /** Copy fixture directory into a timestamped tmp dir. Returns the tmp root path. */
   def copy(fixtureName: String, testName: String): os.Path = {
     val src = examplesDir / fixtureName
     require(os.isDir(src), s"Test fixture not found: $src")
-    val dst = os.pwd / "tmp" / s"${sanitize(testName)}-${System.currentTimeMillis()}"
+    val dst = RepoRoot.path / "tmp" / s"${sanitize(testName)}-${System.currentTimeMillis()}"
     os.makeDir.all(dst)
     os.copy(src, dst, mergeFolders = true)
     dst
@@ -36,7 +38,7 @@ object TestFixture {
 trait TestCacheRoot { self: munit.FunSuite =>
 
   protected lazy val testCacheRoot: os.Path =
-    os.pwd / "tmp" / s"deps-cache-${sanitize(getClass.getSimpleName)}-${System.currentTimeMillis()}"
+    RepoRoot.path / "tmp" / s"deps-cache-${sanitize(getClass.getSimpleName)}-${System.currentTimeMillis()}"
 
   override def afterAll(): Unit = {
     if (os.exists(testCacheRoot)) os.remove.all(testCacheRoot)

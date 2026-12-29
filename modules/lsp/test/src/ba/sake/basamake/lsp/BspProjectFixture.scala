@@ -1,5 +1,7 @@
 package ba.sake.basamake.lsp
 
+import ba.sake.basamake.RepoRoot
+
 /** Copies a committed fixture project into ./tmp/<test>-<ts>/, generates a real
   * .bsp config via `scala-cli setup-ide` (Basamake discovers it with its own
   * BspDiscovery) AND writes a .basamake/config.json that disables JDK eager
@@ -26,9 +28,9 @@ object BspProjectFixture {
   }
 
   private def copyOnly(fixtureName: String, testName: String): os.Path = {
-    val src = os.pwd / "test" / "resources" / "projects" / fixtureName
+    val src = RepoRoot.path / "test" / "resources" / "projects" / fixtureName
     require(os.isDir(src), s"Fixture project not found: $src")
-    val dst = os.pwd / "tmp" / s"${sanitize(testName)}-${System.currentTimeMillis()}"
+    val dst = RepoRoot.path / "tmp" / s"${sanitize(testName)}-${System.currentTimeMillis()}"
     os.makeDir.all(dst)
     os.copy(src, dst, mergeFolders = true)
 
