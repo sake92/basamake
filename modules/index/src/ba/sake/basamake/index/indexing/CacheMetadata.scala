@@ -40,13 +40,16 @@ object CacheMetadata {
       catch { case e: Exception => None }
   }
 
-  /** Write metadata atomically (temp file + rename). */
+  /** Write metadata atomically (temp file + rename). The temp file is unique:
+    * with a shared one, a concurrent writer could publish a half-written file. */
   def save(cacheDir: os.Path, meta: CacheMetadata): Unit = {
     os.makeDir.all(cacheDir)
     val target = cacheDir / FileName
-    val tmp = cacheDir / (FileName + ".tmp")
-    os.write.over(tmp, ba.sake.tupson.toJson(meta))
-    os.move(tmp, target, replaceExisting = true)
+    val tmp = cacheDir / s"$FileName.${java.util.UUID.randomUUID()}.tmp"
+    try {
+      os.write(tmp, ba.sake.tupson.toJson(meta))
+      os.move(tmp, target, replaceExisting = true, atomicMove = true)
+    } finally os.remove(tmp, checkExists = false)
   }
 
   /** True when the cached index for `source` is still valid: metadata exists, the
