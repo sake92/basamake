@@ -84,13 +84,28 @@ class BspRunTest extends FunSuite {
       finally conn.shutdown()
     }
     try (1 to sessions).foreach(_ => session())
-    finally os.remove.all(root)
+    finally remove(root)
   }
+
+  /** A connection can still be writing its data.json after shutdown, so a failed delete is retried. */
+  private def remove(root: os.Path): Unit =
+    awaitCondition {
+      try {
+        os.remove.all(root)
+        true
+      } catch { case _: java.nio.file.FileSystemException => false }
+    }
 
   private def awaitCondition(condition: => Boolean): Unit = {
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
     while (!condition && System.nanoTime() < deadline) Thread.sleep(20)
     assert(condition)
+  }
+
+  /** They are saved for the next session a bit after they are known in this one. */
+  private def awaitMainClassSaved(root: os.Path): Unit = {
+    val saved = root / ".basamake" / "bsp"
+    awaitCondition(os.exists(saved) && os.walk(saved).filter(_.last == "data.json").exists(os.read(_).contains("a.Main")))
   }
 
   test("main classes come from the build after a compile, for JVM targets only") {
@@ -139,7 +154,7 @@ class BspRunTest extends FunSuite {
       val requestsBefore = server.mainRequests.size
       val compilesBefore = server.compiles.get()
       conn.requestCompile(uri)
-      if (session == 1) awaitCondition(conn.mainClassesFor(uri).nonEmpty)
+      if (session == 1) awaitMainClassSaved(root)
       else {
         // once during the handshake, then once per target
         awaitCondition(server.compiles.get() == compilesBefore + 3)
@@ -156,8 +171,7 @@ class BspRunTest extends FunSuite {
       val uri = (root / "Main.scala").toNIO.toUri.toString
       if (session == 1) {
         conn.requestCompile(uri)
-        val saved = root / ".basamake" / "bsp"
-        awaitCondition(os.exists(saved) && os.walk(saved).filter(_.last == "data.json").exists(os.read(_).contains("a.Main")))
+        awaitMainClassSaved(root)
       } else {
         assertEquals(conn.mainClassesFor(uri), List(RunnableMain(jvm, "jvm", "a.Main")))
         assertEquals(server.mainRequests.size, 1)

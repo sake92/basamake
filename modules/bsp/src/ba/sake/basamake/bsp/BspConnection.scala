@@ -569,7 +569,10 @@ class BspConnection (
       val bspFileRel = try spec.path.relativeTo(spec.workspaceRoot).toString
         catch { case _: Exception => spec.path.toString }
       val data = BspTargetData(bspFile = bspFileRel, targets = targetInfos)
-      os.write.over(dataDir / "data.json", ba.sake.tupson.toJson(data))
+      // via a temp file: a crash or a concurrent reader must not see half of it
+      val tmp = dataDir / "data.json.tmp"
+      os.write.over(tmp, ba.sake.tupson.toJson(data))
+      os.move(tmp, dataDir / "data.json", replaceExisting = true, atomicMove = true)
       logger.debug(s"Wrote BSP target data to $dataDir")
     } catch {
       case e: Exception => logger.warn(s"Failed to write BSP target data: ${e.getMessage}")
