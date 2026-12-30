@@ -38,6 +38,8 @@ class BspManager (
   private val compileProgress = new CompileProgressReporter
   /** Set when the client can run main classes; None = they are never requested. */
   @volatile private var mainClassesListener: Option[() => Unit] = None
+  /** Called after new compiler output was read into the workspace index. */
+  @volatile private var indexListener: () => Unit = () => ()
   private var knownBspFiles: Set[os.Path] = Set.empty
   @volatile private var configState: BasamakeConfig = config
 
@@ -90,9 +92,11 @@ class BspManager (
       lspClient: LanguageClient,
       warmDeps: List[(os.Path, List[os.Path])] = Nil,
       workDoneProgress: Boolean = false,
-      onMainClassesChanged: Option[() => Unit] = None
+      onMainClassesChanged: Option[() => Unit] = None,
+      onIndexUpdated: () => Unit = () => ()
   ): Unit = {
     mainClassesListener = onMainClassesChanged
+    indexListener = onIndexUpdated
     client = Some(lspClient)
     compileProgress.setClient(lspClient)
     compileProgress.setEnabled(workDoneProgress)
@@ -363,8 +367,10 @@ class BspManager (
 
   // ---- BspEvents: after-compile → WorkspaceIndex.invalidate ----
   override def onAfterCompile(roots: List[SemanticdbDirs]): Unit =
-    try workspaceIndex.invalidate(roots)
-    catch { case e: Exception => logger.warn(s"WorkspaceIndex.invalidate failed: ${e.getMessage}", e) }
+    try {
+      workspaceIndex.invalidate(roots)
+      indexListener()
+    } catch { case e: Exception => logger.warn(s"WorkspaceIndex.invalidate failed: ${e.getMessage}", e) }
 
   // ---- BspEvents: dependency sources — register target deps, target-scoped ----
   override def onDependencySources(depsByTarget: Map[BuildTargetIdentifier, List[os.Path]]): Unit = {

@@ -26,6 +26,16 @@ workspaces and never indexed — open them directly to work on them.
 While the index is being built, progress is reported to the editor
 (so it doesn't look frozen on big projects).
 
+## Implementations
+
+**Go to implementations** works on traits, classes and their members, in Scala and Java.
+In VS Code, a lens such as **3 implementations** is shown above each of them that is
+extended or overridden somewhere in the workspace. Click it to see the list, or to jump
+straight there if there is only one.
+
+This needs SemanticDB, so the lens appears after the first successful compile and is
+updated by each following one. Anonymous classes (`new Shape { ... }`) are not included.
+
 ## Dependency and JDK sources
 
 Definitions inside dependency jars and the JDK resolve too. Sources are downloaded once,

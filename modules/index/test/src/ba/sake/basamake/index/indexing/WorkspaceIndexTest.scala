@@ -129,6 +129,46 @@ class WorkspaceIndexTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
+  test("implementationCounts lists implemented types and members, and agrees with implementations") {
+    val root = os.temp.dir(prefix = "workspace-implementation-counts")
+    try {
+      val base = root / "Base.scala"
+      os.write(base,
+        """|trait Base {
+           |  def run(): Unit
+           |  def name: String
+           |  def unused: Int = 1
+           |}
+           |case class Named(name: String) extends Base {
+           |  def run(): Unit = ()
+           |}
+           |object Named
+           |enum Color {
+           |  case Red, Green
+           |}
+           |""".stripMargin)
+      os.write(root / "Other.scala",
+        """|class Other extends Base {
+           |  def run(): Unit = ()
+           |  val name = "other"
+           |}
+           |class Child extends Other {
+           |  override def run(): Unit = ()
+           |}
+           |""".stripMargin)
+      val semanticdb = SemanticdbFixture.compile(root)
+      val idx = new WorkspaceIndex(root, new InMemorySymbolTable)
+      idx.initialize(List(semanticdb))
+
+      def counts(path: os.Path) = idx.implementationCounts(path).map((d, count) => d.shortName -> count).toMap
+      assertEquals(counts(base), Map("Base" -> 3, "run" -> 3, "name" -> 2))
+      assertEquals(counts(root / "Other.scala"), Map("Other" -> 1, "run" -> 1))
+      idx.implementationCounts(base).foreach { (d, count) =>
+        assertEquals(idx.implementations(base, d.range.startLine, d.range.startCharacter).size, count, clue(d.symbol))
+      }
+    } finally os.remove.all(root)
+  }
+
   // ═══════════════════════════════════════════════════════════════
   // sbt fixture (has real .semanticdb files)
   // ═══════════════════════════════════════════════════════════════

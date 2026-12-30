@@ -15,11 +15,7 @@ private[lsp] object RunLenses {
   val ResolveRunCommand = "basamake.resolveRun"
 
   def isSupportedBy(params: InitializeParams): Boolean =
-    params.getInitializationOptions match {
-      case options: JsonObject =>
-        Option(options.get("runCommands")).exists(v => v.isJsonPrimitive && v.getAsBoolean)
-      case _ => false
-    }
+    InitializationOptions.isEnabled(params, "runCommands")
 
   def canRefresh(params: InitializeParams): Boolean =
     Option(params.getCapabilities)

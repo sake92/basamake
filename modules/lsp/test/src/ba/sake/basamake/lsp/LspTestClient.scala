@@ -38,11 +38,13 @@ final class LspTestClient private (
     timings.foreach { case (n, ms) => println(f"  $n%-24s $ms%5d ms") }
   }
 
-  def initialize(runCommands: Boolean = false): Unit = {
+  def initialize(runCommands: Boolean = false, implementationLenses: Boolean = false): Unit = {
     val params = new InitializeParams()
-    if (runCommands) {
+    val codeLenses = runCommands || implementationLenses
+    if (codeLenses) {
       val options = new com.google.gson.JsonObject()
-      options.addProperty("runCommands", true)
+      options.addProperty("runCommands", runCommands)
+      options.addProperty("implementationLenses", implementationLenses)
       params.setInitializationOptions(options)
       val workspace = new WorkspaceClientCapabilities()
       workspace.setCodeLens(new CodeLensWorkspaceCapabilities(true))
@@ -61,7 +63,7 @@ final class LspTestClient private (
       val didRename = caps.getWorkspace.getFileOperations.getDidRename
       require(didRename != null && didRename.getFilters != null && !didRename.getFilters.isEmpty,
         "didRename filters must be advertised (vscode-languageclient ignores filter-less registrations)")
-      require((caps.getCodeLensProvider != null) == runCommands, "code lenses only for clients that can run them")
+      require((caps.getCodeLensProvider != null) == codeLenses, "code lenses only for clients that can handle them")
     }
     proxy.initialized(new InitializedParams())
   }
@@ -110,6 +112,14 @@ final class LspTestClient private (
       val either = proxy.getTextDocumentService.definition(params).get(60, TimeUnit.SECONDS)
       // capture-convert the wildcard List[? <: Location] at a val boundary
       val locs: List[Location] = if (either.isLeft) either.getLeft.asScala.toList else Nil
+      locs
+    }
+
+  /** Implementations at (line, character) — both 0-based. */
+  def goToImplementation(relPath: String, line: Int, char: Int): List[Location] =
+    measure("goto implementation") {
+      val params = new ImplementationParams(new TextDocumentIdentifier(uriOf(relPath)), new Position(line, char))
+      val locs: List[Location] = proxy.getTextDocumentService.implementation(params).get(60, TimeUnit.SECONDS).getLeft.asScala.toList
       locs
     }
 

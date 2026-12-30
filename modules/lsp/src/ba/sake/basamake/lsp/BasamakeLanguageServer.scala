@@ -67,6 +67,10 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   /** The client declared (initializationOptions `{"runCommands": true}`) that it
     * implements the `basamake.run` command our code lenses point to. */
   @volatile private var runCommandsEnabled = false
+  /** Same for `{"implementationLenses": true}` and `basamake.showImplementations`. */
+  @volatile private var implementationLensesEnabled = false
+  /** Tells the client to ask for code lenses again; no-op if it can't. */
+  @volatile private var refreshCodeLenses: () => Unit = () => ()
   // An unanswered request is retried on the next open; this set only avoids
   // concurrent duplicate dialogs for a project root.
   private val bspInstallOfferPending = ConcurrentHashMap.newKeySet[os.Path]()
@@ -104,13 +108,12 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     wsCaps.setFileOperations(fileOps)
     capabilities.setWorkspace(wsCaps)
     runCommandsEnabled = RunLenses.isSupportedBy(params)
+    implementationLensesEnabled = ImplementationLenses.isSupportedBy(params)
+    if (runCommandsEnabled || implementationLensesEnabled) capabilities.setCodeLensProvider(new CodeLensOptions(false))
     if (runCommandsEnabled) {
-      capabilities.setCodeLensProvider(new CodeLensOptions(false))
       capabilities.setExecuteCommandProvider(new ExecuteCommandOptions(java.util.List.of(RunLenses.ResolveRunCommand)))
     }
-    val refreshCodeLenses: () => Unit =
-      if (RunLenses.canRefresh(params)) () => client.foreach(_.refreshCodeLenses())
-      else () => ()
+    if (RunLenses.canRefresh(params)) refreshCodeLenses = () => client.foreach(_.refreshCodeLenses())
     // Progress needs the client's window/workDoneProgress/create handler, which
     // vscode-languageclient registers only AFTER the initialize handshake completes
     // — so indexing moves to a background thread and initialize returns early.
@@ -129,8 +132,8 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
         case e: Exception => logger.error(s"Failed to initialize workspace index: ${e.getMessage}")
       } finally {
         workspaceIndexingDone.set(true)
-        // lenses need the index to find the line of a main class
-        if (bspManager.hasMainClasses) refreshCodeLenses()
+        // lenses need the index: for the line of a main class, and for implementations
+        if (implementationLensesEnabled || bspManager.hasMainClasses) refreshCodeLenses()
       }
     })
     // Dependency sources are NOT indexed eagerly: lookups fast-miss on cold jars
@@ -151,7 +154,13 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       })
     }
     // Wire BSP manager (discovers .bsp configs, lazy spawn on first poke)
-    bspManager.initialize(client.get, warmDeps, workDoneProgress, Option.when(runCommandsEnabled)(refreshCodeLenses))
+    bspManager.initialize(
+      client.get,
+      warmDeps,
+      workDoneProgress,
+      onMainClassesChanged = Option.when(runCommandsEnabled)(refreshCodeLenses),
+      onIndexUpdated = if (implementationLensesEnabled) refreshCodeLenses else () => ()
+    )
     CompletableFuture.completedFuture(new InitializeResult(capabilities))
   }
 
@@ -207,6 +216,8 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       if (deletedPaths.nonEmpty) workspaceIndex.onFilesDeleted(deletedPaths.toSet.filterNot(os.exists))
       if (createdPaths.nonEmpty) workspaceIndex.onFilesCreated(createdPaths.toSet)
       if (changedPaths.nonEmpty) workspaceIndex.onFilesChanged(changedPaths.toSet)
+      // a deleted file takes its implementations with it
+      if (deletedPaths.nonEmpty && implementationLensesEnabled) refreshCodeLenses()
     }
   }
 
@@ -484,13 +495,19 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   override def codeLens(params: CodeLensParams): CompletableFuture[java.util.List[? <: CodeLens]] =
     CompletableFuture.supplyAsync(() => {
       val uri = params.getTextDocument.getUri
-      val lenses = for {
-        path <- filePath(uri).toList
-        if runCommandsEnabled
-        (className, mains) <- bspManager.mainClassesFor(uri).groupBy(_.className).toList
-        definition <- workspaceIndex.mainClassDefinition(path, className)
-      } yield RunLenses.lens(uri, toLspLocation(definition, unsavedPositions(path)).getRange, className, mains)
-      lenses.sortBy(_.getRange.getStart.getLine).asJava
+      val lenses = filePath(uri).toList.flatMap { path =>
+        val unsaved = unsavedPositions(path)
+        def rangeOf(definition: SymbolDefinition) = toLspLocation(definition, unsaved).getRange
+        val runLenses = for {
+          (className, mains) <- if (runCommandsEnabled) bspManager.mainClassesFor(uri).groupBy(_.className).toList else Nil
+          definition <- workspaceIndex.mainClassDefinition(path, className)
+        } yield RunLenses.lens(uri, rangeOf(definition), className, mains)
+        val implementationLenses = for {
+          (definition, count) <- if (implementationLensesEnabled) workspaceIndex.implementationCounts(path) else Vector.empty
+        } yield ImplementationLenses.lens(uri, rangeOf(definition), count)
+        runLenses ++ implementationLenses
+      }
+      lenses.sortBy(l => (l.getRange.getStart.getLine, l.getRange.getStart.getCharacter)).asJava
     }, navigationExecutor)
 
   override def executeCommand(params: ExecuteCommandParams): CompletableFuture[Object] =

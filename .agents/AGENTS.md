@@ -92,6 +92,13 @@ There is no type inference in source-parse mode. A member selection resolves whe
 - `WorkspaceIndex.mainClassDefinition` only maps a reported class name to its line
 - `basamake.resolveRun` compiles the target (on the connection's compile thread, also with `autoCompile=false`), then asks `jvmRunEnvironment`. The editor starts the process itself, so it owns the terminal, stdin and Ctrl+C
 
+## Implementation lenses
+
+- Opt-in with initializationOptions `{"implementationLenses": true}`, independent of `runCommands`. Wire format: `ImplementationLenses.scala`
+- `WorkspaceIndex.implementationCounts` counts what `implementations` returns at each definition (both from `InheritanceIndex`, so SemanticDB only). The lens carries just a position; on a click the editor sends `textDocument/implementation`
+- Lenses are refreshed when indexing finishes, after every `invalidate` (`onIndexUpdated`), and when sources are deleted
+- Implementations in anonymous and other local classes are not found: their symbols are `local<N>`
+
 ## Logging & stdout
 
 - `LoggingUtils.configureFileLogging(projectRoot)` — programmatic (no `logback.xml`); **one FILE appender → `.basamake/logs/basamake.log`**, no console appender. Reconfiguration-safe (detaches the old FILE appender). Called from `Main.run()` with the workspace path. `WorkspaceRelativeLayout` strips the workspace prefix from paths and `file:` URIs in every message, so log calls just print absolute `os.Path`s

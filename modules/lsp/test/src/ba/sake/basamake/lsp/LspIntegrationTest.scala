@@ -410,6 +410,37 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
+  test("implementation lens: compile → lens on the trait and its def → click finds them → new implementation is counted") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-implementations")
+    os.write(root / "Shape.scala", "trait Shape {\n  def area: Double\n}\n")
+    val circle = "class Circle extends Shape {\n  def area: Double = 3\n}\n"
+    os.write(root / "Circle.scala", circle)
+    val client = LspTestClient.start(root)
+    def titles = client.codeLenses("Shape.scala").map(l => (l.getRange.getStart.getLine, l.getCommand.getTitle))
+    try {
+      client.initialize(implementationLenses = true)
+      client.open("Shape.scala")
+      client.open("Circle.scala")
+      client.awaitUntil(ColdStartTimeoutSec, pollMs = 200)(titles)(_ == List((0, "1 implementation"), (1, "1 implementation")))
+      assert(client.codeLensRefreshes > 0, "the editor is told to ask for lenses again")
+      assertEquals(client.codeLenses("Main.scala"), Nil, "run lenses are a separate opt-in")
+
+      val command = client.codeLenses("Shape.scala").last.getCommand
+      assertEquals(command.getCommand, "basamake.showImplementations")
+      val position = command.getArguments.get(0).asInstanceOf[com.google.gson.JsonObject].getAsJsonObject("position")
+      val locations = client.goToImplementation("Shape.scala", position.get("line").getAsInt, position.get("character").getAsInt)
+      assertEquals(locations.map(l => (l.getUri.split('/').last, l.getRange.getStart.getLine)), List(("Circle.scala", 1)))
+
+      val refreshesBefore = client.codeLensRefreshes
+      client.replaceAndSave("Circle.scala", circle + "class Square extends Shape {\n  def area: Double = 4\n}\n")
+      client.awaitUntil(ColdStartTimeoutSec, pollMs = 200)(titles)(_ == List((0, "2 implementations"), (1, "2 implementations")))
+      client.awaitUntil(ColdStartTimeoutSec, pollMs = 200)(client.codeLensRefreshes)(_ > refreshesBefore)
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
   test("run lens: with autoCompile off, already compiled output is enough") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-run-external")
     def lensesAfterStart(): Unit = {

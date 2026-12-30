@@ -35,6 +35,7 @@ navigate, understand, and edit Scala code — fast and stable.
 
 - go to definition, including into dependency jars and JDK sources
 - find references
+- go to implementations, with their number shown above traits, classes and members in VS Code
 - type and documentation on hover for Scala files
 - code completion for Scala files
 - build diagnostics from BSP servers

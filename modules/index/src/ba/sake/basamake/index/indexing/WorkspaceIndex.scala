@@ -718,14 +718,31 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
   /** Workspace implementations of the compiler-resolved symbol under cursor.
     * Only SemanticDB-paired workspace files contribute override edges; source
     * parsing intentionally does not guess at Scala/Java inheritance semantics. */
-  def implementations(path: os.Path, line: Int, char: Int): Vector[SymbolDefinition] = {
-    val targetSymbols = findSymbolsAt(path, line, char).toSet
-    targetSymbols.iterator
+  def implementations(path: os.Path, line: Int, char: Int): Vector[SymbolDefinition] =
+    implementationsOf(findSymbolsAt(path, line, char))
+      .filterNot(d => d.path == path && isInsideRange(line, char, d.range))
+
+  /** Definitions of `path` that have workspace implementations, with their number:
+    * what [[implementations]] returns at that definition. */
+  def implementationCounts(path: os.Path): Vector[(SymbolDefinition, Int)] =
+    symbolTable.byPath(path).toVector
+      .groupBy(_.range) // a class and its synthetic members can share a position
+      .iterator
+      .filter((range, _) => rangeLength(range) > 0)
+      .map { (range, definitions) =>
+        val others = implementationsOf(definitions.map(_.symbol)).filterNot(d => d.path == path && d.range == range)
+        definitions.head -> others.size
+      }
+      .filter(_._2 > 0)
+      .toVector
+
+  private def implementationsOf(symbols: Vector[String]): Vector[SymbolDefinition] =
+    symbols.iterator
       .flatMap(inheritanceIndex.implementationsOf)
       .flatMap(symbolTable.get)
+      .filter(d => rangeLength(d.range) > 0) // no source position
       .toVector
-      .distinct
-  }
+      .distinctBy(d => (d.path, d.range))
 
   // ── internal helpers ─────────────────────────────────────────
 
