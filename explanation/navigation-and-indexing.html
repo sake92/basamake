@@ -46,6 +46,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
         <li><a href="#navigation--indexing">Navigation &amp; indexing</a>
          <ul>
           <li><a href="#workspace-index">Workspace index</a></li>
+          <li><a href="#implementations">Implementations</a></li>
           <li><a href="#dependency-and-jdk-sources">Dependency and JDK sources</a></li>
           <li><a href="#hover-and-completion">Hover and completion</a>
            <ul>
@@ -69,6 +70,10 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
     <li><strong>Source parsing fallback</strong> — otherwise sources are parsed directly in two passes: first definitions are extracted, then references are resolved. Scala is parsed with <a href="https://scalameta.org/">scalameta</a>, Java with <a href="https://github.com/javaparser/javaparser">JavaParser</a>.</li>
    </ol>
    <p>Files that don't match your <code>.gitignore</code> are skipped, so huge build outputs stay out of the index. Directories containing their own <code>.git</code> (nested git repositories) are treated as separate workspaces and never indexed — open them directly to work on them. While the index is being built, progress is reported to the editor (so it doesn't look frozen on big projects).</p>
+   <h2 id="implementations">Implementations<a href="#implementations" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
+   <p><strong>Go to implementations</strong> works on traits, classes and their members, in Scala and Java. In VS Code, a lens such as <strong>3 implementations</strong> is shown above each of them that is extended or overridden somewhere in the workspace. Click it to see the list, or to jump straight there if there is only one.</p>
+   <p>In the other direction, a lens such as <strong>↑ Shape.area</strong> is shown above members that override something. Click it to go to the overridden member, also when it is in a dependency or the JDK. If that library is still being indexed, Basamake asks you to try again shortly. Overrides of <code>toString</code>, <code>equals</code> and other members that every class has don't get this lens.</p>
+   <p>Both need SemanticDB, so they appear after the first successful compile and are updated by each following one. Anonymous classes (<code>new Shape { ... }</code>) are not included.</p>
    <h2 id="dependency-and-jdk-sources">Dependency and JDK sources<a href="#dependency-and-jdk-sources" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>Definitions inside dependency jars and the JDK resolve too. Sources are downloaded once, then <strong>cached on disk</strong> in an LMDB database (<code>~/.cache/basamake/deps</code>, XDG-compliant). Indexing happens lazily in the background with priorities: the JDK first, then <code>scala-library</code>/<code>scala3-library</code>, then everything else — so the sources you need most are ready first.</p>
    <p>The cache survives restarts: the second time you open the same project, navigation into dependencies is instant, with no re-indexing.</p>
