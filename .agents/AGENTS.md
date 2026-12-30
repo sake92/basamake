@@ -40,6 +40,7 @@ There is no type inference in source-parse mode. A member selection resolves whe
 - **Stale SemanticDB** (source edited since the compile, normal with `autoCompile = false`): detected by comparing `TextDocument.md5` with the file. Definitions then come from the source, and compiler occurrences are kept only while the text at their range still spells the symbol's name; the rest is gap-filled from source
 - A source with syntax errors keeps its previous definitions and occurrences until it parses again (`ResolvedFile.parsed`)
 - `references` covers all workspace sources: open files from their buffer state, closed ones resolved on demand by `referencesInClosedFiles` (text prefilter on the written name, then `occurrencesFor` on a bounded pool; nothing is stored in `SourceData`)
+- `gotoDefinitions` on a definition returns that definition itself, so that VS Code falls back to references (`editor.gotoLocation.alternativeDefinitionCommand`). An empty answer would disable Ctrl+click there
 - `definitionsVersion` is bumped whenever workspace definitions change; open buffers resolved against an older version are re-resolved on the next request
 - `local<N>` symbols are meaningful only within their file: use `getSymbolIn(path, …)`. Source-parsed locals merged into a SemanticDB file are renumbered from 1,000,000
 - Watcher events: created and changed sources are re-indexed from disk (skipped when the disk stamp is unchanged)

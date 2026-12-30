@@ -601,6 +601,8 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     }
   }
 
+  /** Definitions of the symbol under the cursor. On a definition the answer is that
+    * definition itself: editors like VS Code then show its references instead. */
   def gotoDefinitions(path: os.Path, line: Int, char: Int, depCandidates: List[os.Path] = Nil): Vector[SymbolDefinition] = {
     // An in-flight invalidation tears down + rebuilds the symbol table per file
     // on the BSP thread; a lookup landing in that window can transiently return
@@ -613,7 +615,15 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
       result = resolveDefinitions(path, line, char, depCandidates)
       attempts += 1
     }
-    result.getOrElse(Vector.empty)
+    result.filter(_.nonEmpty).getOrElse(definitionAt(path, line, char).toVector)
+  }
+
+  /** The innermost definition whose name is at the position. */
+  private def definitionAt(path: os.Path, line: Int, char: Int): Option[SymbolDefinition] = withPathLock(path) {
+    val locals = Option(sourceState.sources.get(path)).toVector.flatMap(_.locals)
+    (locals ++ symbolTable.byPath(path))
+      .filter(d => isInsideRange(line, char, d.range))
+      .minByOption(d => rangeLength(d.range))
   }
 
   /** One-shot resolution: None = no refs under the cursor (def site), Some =
@@ -628,8 +638,6 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
       val localDefinitionsMap = localDefs.map(ld => ld.symbol -> ld).toMap
 
       val referencesUnderCursor = references.filter(o => isInsideRange(line, char, o.range))
-      // Cursor on a def site (not a ref) → return empty. "Go to definition" from the
-      // definition itself is noise; the user wants references there, not "go to self".
       if (referencesUnderCursor.isEmpty) None
       else {
         val local = referencesUnderCursor.flatMap(o => localDefinitionsMap.get(o.symbol))

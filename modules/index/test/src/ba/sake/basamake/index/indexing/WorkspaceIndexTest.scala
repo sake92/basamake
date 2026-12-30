@@ -31,8 +31,8 @@ class WorkspaceIndexTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
-  /** Shared no-self-goto check: cursor on a def site must return empty. */
-  private def checkNoSelfGoto(fixture: String, tmpName: String, openFile: String, regex: String): Unit = {
+  /** Shared self-goto check: a def site must return exactly itself (VS Code then shows its references). */
+  private def checkSelfGoto(fixture: String, tmpName: String, openFile: String, regex: String): Unit = {
     val root = TestFixture.copy(fixture, tmpName)
     try {
       val f = root / os.RelPath(openFile)
@@ -40,7 +40,7 @@ class WorkspaceIndexTest extends FunSuite {
       idx.onDidOpen(f)
       val (l, c) = TestPositions.at(os.read(f), regex)
       val locs = idx.gotoDefinitions(f, l, c)
-      assert(locs.isEmpty, s"expected empty from def site (no self-goto), got $locs")
+      assertEquals(locs.map(d => (d.path, d.range.startLine, d.range.startCharacter)), Vector((f, l, c)))
     } finally os.remove.all(root)
   }
 
@@ -311,8 +311,8 @@ class WorkspaceIndexTest extends FunSuite {
     checkGoto("nopackages", "nopkg-greet", "Main.scala", """(?<p>greet)\(\)""", "Siblings.scala", Some("_empty_/Helper.greet()."))
   }
 
-  test("nopackages: goto add() from its def site returns empty (no self-goto)") {
-    checkNoSelfGoto("nopackages", "nopkg-noself", "Siblings.scala", """(?<p>add)\(a""")
+  test("nopackages: goto add() from its def site returns itself") {
+    checkSelfGoto("nopackages", "nopkg-noself", "Siblings.scala", """(?<p>add)\(a""")
   }
 
   test("nopackages: local val ref resolves to local def inside method") {
@@ -339,8 +339,21 @@ class WorkspaceIndexTest extends FunSuite {
     checkGoto("packages", "pkg-person", "src/main/scala/com/example/Main.scala", """new (?<p>Person)\(""", "Models.scala")
   }
 
-  test("packages: goto on `case Red` def site returns empty (no self-goto)") {
-    checkNoSelfGoto("packages", "pkg-noself", "src/main/scala/com/example/Models.scala", """case (?<p>Red),""")
+  test("nopackages: goto on a local val's def site returns itself") {
+    val root = os.temp.dir(prefix = "local-self")
+    try {
+      val file = root / "A.scala"
+      os.write(file, "object A {\n  def f(): Int = {\n    val x = 1\n    x\n  }\n}\n")
+      val (idx, _) = freshIndexAt(root)
+      idx.onDidOpen(file)
+      val fromDefinition = idx.gotoDefinitions(file, 2, 8)
+      assertEquals(fromDefinition.map(d => (d.path, d.range.startLine)), Vector((file, 2)))
+      assertEquals(idx.gotoDefinitions(file, 3, 4), fromDefinition)
+    } finally os.remove.all(root)
+  }
+
+  test("packages: goto on `case Red` def site returns itself") {
+    checkSelfGoto("packages", "pkg-noself", "src/main/scala/com/example/Models.scala", """case (?<p>Red),""")
   }
 
   test("packages: references finds Models.greeting declarations + open-file usages") {
@@ -365,8 +378,8 @@ class WorkspaceIndexTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
-  test("nested: goto on `def m()` def site returns empty (no self-goto)") {
-    checkNoSelfGoto("nested", "nested-noself", "src/main/scala/com/example/outer/Outer.scala", """def (?<p>m)\(\): Int""")
+  test("nested: goto on `def m()` def site returns itself") {
+    checkSelfGoto("nested", "nested-noself", "src/main/scala/com/example/outer/Outer.scala", """def (?<p>m)\(\): Int""")
   }
 
   test("nested: goto package-object member answer → pkg.scala") {
@@ -384,8 +397,8 @@ class WorkspaceIndexTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
-  test("nested: goto on `def hello()` def site returns empty (no self-goto)") {
-    checkNoSelfGoto("nested", "nested-hello", "src/main/scala/com/example/pkg.scala", """(?<p>hello)\(\)""")
+  test("nested: goto on `def hello()` def site returns itself") {
+    checkSelfGoto("nested", "nested-hello", "src/main/scala/com/example/pkg.scala", """(?<p>hello)\(\)""")
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -445,8 +458,8 @@ class WorkspaceIndexTest extends FunSuite {
     checkGoto("scalacli", "scalacli-dzavamethod", "bla2.scala", """new Dzava\(\)\.(?<p>dzava)\(\)""", "dzava.java", Some("_empty_/Dzava#dzava()."))
   }
 
-  test("scalacli: goto on `class Bla` def site returns empty (no self-goto)") {
-    checkNoSelfGoto("scalacli", "scalacli-noself", "bla2.scala", """class (?<p>Bla)""")
+  test("scalacli: goto on `class Bla` def site returns itself") {
+    checkSelfGoto("scalacli", "scalacli-noself", "bla2.scala", """class (?<p>Bla)""")
   }
 
   // ═══════════════════════════════════════════════════════════════

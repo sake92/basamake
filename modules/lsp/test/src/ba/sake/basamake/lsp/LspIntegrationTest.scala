@@ -455,6 +455,9 @@ class LspIntegrationTest extends FunSuite {
         List((1, "↑ Shape.area", "basamake.showParent"))
       )
       assertEquals(client.codeLenses("Shape.scala"), Nil)
+      // the editor turns "the definition is right here" into find references
+      val self = client.goToDefinition("Circle.scala", line = 0, char = 8)
+      assertEquals(self.map(l => (l.getUri.split('/').last, l.getRange.getStart.getLine)), List(("Circle.scala", 0)))
       val parent = client.resolveParent(lenses.head)
       assertEquals((parent.getUri.split('/').last, parent.getRange.getStart.getLine), ("Shape.scala", 1))
     } finally {

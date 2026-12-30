@@ -474,7 +474,7 @@ class WorkspaceIndexInvalidateTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
-  test("gotoDefinitions does not retry when the cursor is on a def site (no refs)") {
+  test("gotoDefinitions does not retry when there is no reference under the cursor") {
     val root = buildSbtLikeFixture()
     try {
       val mainFile = root / "src" / "main" / "scala" / "Main.scala"
@@ -484,7 +484,7 @@ class WorkspaceIndexInvalidateTest extends FunSuite {
       idx.testHooks.setInvalidating(true)
       // no occurrence at (0, 1) → None → no retry loop → immediate empty
       val locs = idx.gotoDefinitions(mainFile, 0, 1)
-      assert(locs.isEmpty, s"def-site goto must return empty, got $locs")
+      assert(locs.isEmpty, s"goto outside of any name must return empty, got $locs")
     } finally os.remove.all(root)
   }
 

@@ -10,6 +10,9 @@ sbt build definitions (`.sbt` files) are indexed too — vals and defs in
 `build.sbt`/`project/*.sbt` support go to definition, references, and hover.
 This page explains how they are resolved.
 
+In VS Code, `Ctrl+click` (`Cmd+click` on macOS) on a name goes to its definition. On the
+definition itself, it shows the references instead, or jumps to the only one.
+
 ## Workspace index
 
 When a workspace is opened, Basamake builds an index of all definitions and references:
