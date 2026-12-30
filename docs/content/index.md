@@ -17,7 +17,7 @@ and gives you the essentials:
 - **Cached indexes** for dependency jars and JDK sources — fast startup and snappy navigation
 - **Hover and completion** for Scala files, using the build target's presentation compiler
 
-No rename refactoring, formatting, or workspace-wide symbol search. Just the tools needed to
+No rename refactoring or formatting. Just the tools needed to
 navigate, understand, and edit Scala code — fast and stable.
 
 > **New here?** Start with the [Getting started tutorial](/tutorials/getting-started.html),
@@ -37,6 +37,7 @@ navigate, understand, and edit Scala code — fast and stable.
 - find references
 - go to implementations, with their number shown above traits, classes and members in VS Code
 - go to the overridden member from a method that overrides it, in VS Code
+- file outline, and search of classes and members across the workspace
 - type and documentation on hover for Scala files
 - code completion for Scala files
 - build diagnostics from BSP servers

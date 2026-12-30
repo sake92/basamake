@@ -14,6 +14,7 @@ Features:
 - multiple BSP servers in one workspace, lazily started
 - reports BSP diagnostics
 - go to definition and find references for Scala and Java
+- file outline and workspace symbol search
 - cached dependency and JDK source indexes for navigation
 - hover: inferred types, signatures, and available Scaladoc/Javadoc
 - Scala code completion, powered by the BSP target's presentation compiler

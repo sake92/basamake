@@ -26,7 +26,6 @@ without the complexity of a full-featured IDE backend.
 
 ## Trade-offs
 
-You give up much of the fancy stuff: rename refactoring, formatting, and workspace-wide
-symbol search. For projects where you mainly navigate, read, edit, and iterate on compile
+You give up much of the fancy stuff, such as rename refactoring and formatting. For projects where you mainly navigate, read, edit, and iterate on compile
 errors, Basamake is faster to start, lighter on resources, and more predictable than the
 alternatives.

@@ -24,6 +24,8 @@ trait SymbolTable {
   def add(symDef: SymbolDefinition): Unit
   def removeByPath(path: os.Path): Unit
   def all: Set[SymbolDefinition]
+  /** Same as `all`, without copying the table. */
+  def iterator: Iterator[SymbolDefinition] = all.iterator
   /** All full symbols whose owner prefix equals `pkgOwner` (slash-terminated, e.g.
     * `"com/foo/"` or `"_empty_/"`) and whose short name is `name`. Backing for the
     * resolver's cross-file top-level (wrapper) lookup — MUST NOT materialize the
@@ -79,6 +81,8 @@ class InMemorySymbolTable extends SymbolTable with StrictLogging {
     Option(definitions.get(symbol)).flatMap(_.headOption)
 
   override def all: Set[SymbolDefinition] = definitions.values().asScala.iterator.flatten.toSet
+
+  override def iterator: Iterator[SymbolDefinition] = definitions.values().asScala.iterator.flatten
 
   override def hasPackage(pkgOwner: String): Boolean = packageCounts.containsKey(pkgOwner)
 

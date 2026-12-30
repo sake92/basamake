@@ -723,6 +723,11 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     finally executor.shutdownNow()
   }
 
+  /** Workspace declarations whose name matches `query`, best first. Dependency
+    * sources opened in the editor are in the table too, but don't count. */
+  def searchSymbols(query: String, limit: Int): Vector[FoundSymbol] =
+    SymbolSearch.search(symbolTable, query, limit)(_.startsWith(workspacePath))
+
   /** Workspace implementations of the compiler-resolved symbol under cursor.
     * Only SemanticDB-paired workspace files contribute override edges; source
     * parsing intentionally does not guess at Scala/Java inheritance semantics. */

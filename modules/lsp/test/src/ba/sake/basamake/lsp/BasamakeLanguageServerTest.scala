@@ -3,6 +3,7 @@ package ba.sake.basamake.lsp
 import ba.sake.basamake.RepoRoot
 import java.net.URI
 import java.util.concurrent.TimeUnit
+import scala.jdk.CollectionConverters.*
 import munit.FunSuite
 import org.eclipse.lsp4j.*
 
@@ -312,6 +313,41 @@ class BasamakeLanguageServerTest extends FunSuite {
         new DefinitionParams(new TextDocumentIdentifier(uri), new Position(line, char))).get(10, TimeUnit.SECONDS).getLeft
       assertEquals(definitionAt(4, 11).get(0).getRange.getStart, new Position(3, 6))
       assert(definitionAt(0, 3).isEmpty)
+    } finally os.remove.all(root)
+  }
+
+  test("outline follows unsaved edits and survives syntax errors; symbol search finds saved code") {
+    val root = os.temp.dir(prefix = "lsp-symbols")
+    try {
+      val file = root / "src" / "A.scala"
+      val saved = "package a\ntrait Shape {\n  def area: Int\n}\n"
+      os.write(file, saved, createFolders = true)
+      val server = new BasamakeLanguageServer(root)
+      server.connect(new TestLanguageClient)
+      val capabilities = server.initialize(new InitializeParams()).get(10, TimeUnit.SECONDS).getCapabilities
+      assert(capabilities.getDocumentSymbolProvider.getLeft.booleanValue())
+      assert(capabilities.getWorkspaceSymbolProvider.getLeft.booleanValue())
+      assert(eventually(server.isWorkspaceIndexingDone), "workspace index should finish")
+
+      val uri = file.toNIO.toUri.toString
+      def change(text: String) = server.didChange(new DidChangeTextDocumentParams(
+        new VersionedTextDocumentIdentifier(uri, 2), java.util.List.of(new TextDocumentContentChangeEvent(text))))
+      def outline = server.documentSymbol(new DocumentSymbolParams(new TextDocumentIdentifier(uri)))
+        .get(10, TimeUnit.SECONDS).asScala.toList.map(_.getRight)
+
+      assertEquals(outline.map(_.getName), List("Shape")) // not open
+      server.didOpen(new DidOpenTextDocumentParams(new TextDocumentItem(uri, "scala", 1, saved)))
+      change("// new\n" + saved.replace("}", "  def name: String\n}"))
+      val List(shape) = outline: @unchecked
+      assertEquals(shape.getKind, SymbolKind.Interface)
+      assertEquals(shape.getSelectionRange, new Range(new Position(2, 6), new Position(2, 11)))
+      assertEquals(shape.getChildren.asScala.toList.map(_.getName), List("area", "name"))
+      change("// new\n" + saved.replace("}", "  def (\n}"))
+      assertEquals(outline, List(shape))
+
+      val found = server.symbol(new WorkspaceSymbolParams("area")).get(10, TimeUnit.SECONDS).getRight.asScala.toList
+      assertEquals(found.map(s => (s.getName, s.getContainerName, s.getKind)), List(("area", "a.Shape", SymbolKind.Method)))
+      assertEquals(found.head.getLocation.getLeft, new Location(uri, new Range(new Position(3, 6), new Position(3, 10))))
     } finally os.remove.all(root)
   }
 }

@@ -45,6 +45,17 @@ don't get this lens.
 Both need SemanticDB, so they appear after the first successful compile and are
 updated by each following one. Anonymous classes (`new Shape { ... }`) are not included.
 
+## Outline and symbol search
+
+The **outline** lists the classes, methods and other members of a Scala, Java or `.sbt` file.
+VS Code shows it in the Outline panel, in the breadcrumbs above the editor, and with
+`Ctrl+Shift+O` (`Cmd+Shift+O` on macOS). It follows unsaved edits; while the code has a syntax
+error, the last good outline stays.
+
+**Symbol search**, `Ctrl+T` (`Cmd+T`) in VS Code, finds classes and members anywhere in the
+workspace by a part of their name, or by some of its letters: `wsidx` finds `WorkspaceIndex`.
+Dependencies and the JDK are not searched. Both work without compiling.
+
 ## Dependency and JDK sources
 
 Definitions inside dependency jars and the JDK resolve too. Sources are downloaded once,
@@ -80,5 +91,4 @@ newer compiler, which could typecheck the target incorrectly.
 
 ## Not supported (yet)
 
-- rename, formatting, workspace symbols
-- `documentSymbol` (outline) is registered but returns nothing in v1
+- rename, formatting

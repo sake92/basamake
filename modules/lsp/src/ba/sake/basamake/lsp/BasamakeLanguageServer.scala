@@ -64,6 +64,8 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   /** LSP full-sync buffer text. The workspace index intentionally works from
     * disk; the presentation compiler must instead see unsaved editor contents. */
   private val openDocumentTexts = new ConcurrentHashMap[os.Path, String]()
+  /** Last outline of each open file, shown while it has syntax errors. */
+  private val outlines = new ConcurrentHashMap[os.Path, java.util.List[DocumentSymbol]]()
   /** The client declared (initializationOptions `{"runCommands": true}`) that it
     * implements the `basamake.run` command our code lenses point to. */
   @volatile private var runCommandsEnabled = false
@@ -95,6 +97,8 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     capabilities.setImplementationProvider(true)
     capabilities.setReferencesProvider(true)
     capabilities.setHoverProvider(true)
+    capabilities.setDocumentSymbolProvider(true)
+    capabilities.setWorkspaceSymbolProvider(true)
     val completionOptions = new CompletionOptions()
     completionOptions.setTriggerCharacters(java.util.List.of("."))
     capabilities.setCompletionProvider(completionOptions)
@@ -376,6 +380,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   override def didClose(params: DidCloseTextDocumentParams): Unit = filePath(params.getTextDocument.getUri).foreach { path =>
     val uri = params.getTextDocument.getUri
     openDocumentTexts.remove(path)
+    outlines.remove(path)
     logger.debug(s"didClose: $uri")
     Thread.ofVirtual().start(() => {
       workspaceIndex.onDidClose(path)
@@ -474,6 +479,37 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
             null
         }
       }
+    }, navigationExecutor)
+
+  override def documentSymbol(params: DocumentSymbolParams)
+      : CompletableFuture[java.util.List[org.eclipse.lsp4j.jsonrpc.messages.Either[SymbolInformation, DocumentSymbol]]] =
+    CompletableFuture.supplyAsync(() => {
+      val symbols = for {
+        path <- filePath(params.getTextDocument.getUri)
+        openText = Option(openDocumentTexts.get(path))
+        text <- openText.orElse(readText(path))
+        outline <- Symbols.outline(path.last, text) match {
+          case Some(fresh) =>
+            if (openText.isDefined) outlines.put(path, fresh)
+            Some(fresh)
+          case None => Option(outlines.get(path))
+        }
+      } yield outline
+      symbols.map(_.asScala).getOrElse(Nil)
+        .map(s => org.eclipse.lsp4j.jsonrpc.messages.Either.forRight[SymbolInformation, DocumentSymbol](s))
+        .toList.asJava
+    }, navigationExecutor)
+
+  override def symbol(params: WorkspaceSymbolParams)
+      : CompletableFuture[org.eclipse.lsp4j.jsonrpc.messages.Either[
+        java.util.List[? <: SymbolInformation],
+        java.util.List[? <: WorkspaceSymbol]
+      ]] =
+    CompletableFuture.supplyAsync(() => {
+      val found = workspaceIndex.searchSymbols(params.getQuery, Symbols.MaxSearchResults)
+      val unsaved = found.map(_.definition.path).distinct.flatMap(p => unsavedPositions(p).map(p -> _)).toMap
+      val symbols = found.map(s => Symbols.workspaceSymbol(s, toLspLocation(s.definition, unsaved.get(s.definition.path))))
+      org.eclipse.lsp4j.jsonrpc.messages.Either.forRight(symbols.asJava)
     }, navigationExecutor)
 
   override def completion(params: CompletionParams)

@@ -69,9 +69,10 @@ There is no type inference in source-parse mode. A member selection resolves whe
 
 `BasamakeLanguageServer` implements `LanguageClientAware`, `LanguageServer`, `TextDocumentService`, `WorkspaceService`:
 
-- `initialize()`: builds the workspace index, returns capabilities (`DefinitionProvider`, `ReferencesProvider`, `DocumentSymbolProvider`; `TextDocumentSyncKind.Full` — `didChange` receives the whole document)
+- `initialize()`: builds the workspace index, returns capabilities (`DefinitionProvider`, `ReferencesProvider`, `DocumentSymbolProvider`, `WorkspaceSymbolProvider`; `TextDocumentSyncKind.Full` — `didChange` receives the whole document)
 - `definition()`/`references()`/`hover()`: `CompletableFuture.supplyAsync(..., navigationExecutor)` → `workspaceIndex.gotoDefinitions`/`references`/`HoverProvider` (incl. `includeDecl`) — the executor is a virtual-thread-per-task executor so navigation work never blocks a common-pool or lsp4j thread (dep indexing itself is background — a cold jar misses fast and indexes on its own thread)
-- `documentSymbol()`: returns empty (v1 — deferred follow-up)
+- `documentSymbol()`: `ScalaOutline`/`JavaOutline` parse the editor buffer, not the index (the symbol table has no kinds or full ranges). While the buffer has syntax errors the last good outline is returned
+- `symbol()` (workspace symbols): `SymbolSearch` over the `SymbolTable`, workspace files only. Synthetic members share the position of their class and are dropped there; kinds are guessed from the symbol's shape (a trait is reported as a class)
 - The index knows files as saved; `BufferPositions` maps request/result positions while a buffer has unsaved edits. Non-`file:` documents are ignored
 - Watched-file events are applied in order on their own executor, not on the message thread
 - Text doc lifecycle `didOpen`/`didChange`/`didSave`/`didClose` → delegates to `WorkspaceIndex`
