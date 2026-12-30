@@ -736,6 +736,21 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
       .filter(_._2 > 0)
       .toVector
 
+  /** Members of `path` that override something, with the symbol of the nearest
+    * overridden member (possibly in a dependency). Members of `Object`/`Any`
+    * don't count: a link from every `toString` is only noise. */
+  def parentMembers(path: os.Path): Vector[(SymbolDefinition, String)] =
+    symbolTable.byPath(path).toVector
+      .filter(d => rangeLength(d.range) > 0)
+      .sortBy(d => d.shortName.contains("_=")) // a var's getter and setter share a position
+      .flatMap { definition =>
+        inheritanceIndex.supersOf(definition.symbol)
+          .find(parent => !SymbolUtils.isTypeSymbol(parent)) // types: the extends clause already links them
+          .filterNot(parent => WorkspaceIndex.RootTypes.exists(parent.startsWith))
+          .map(definition -> _)
+      }
+      .distinctBy(_._1.range)
+
   private def implementationsOf(symbols: Vector[String]): Vector[SymbolDefinition] =
     symbols.iterator
       .flatMap(inheritanceIndex.implementationsOf)
@@ -953,6 +968,8 @@ object WorkspaceIndex {
         case _ => name.stripSuffix("_=")
       }
     }
+
+  private val RootTypes = List("java/lang/Object#", "scala/Any#", "scala/AnyRef#")
 
   private val SourceExtensions = Set("scala", "sbt", "java")
 

@@ -441,6 +441,28 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
+  test("parent lens: compile → lens on the overriding def → click finds the overridden one") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-parent")
+    os.write(root / "Shape.scala", "trait Shape {\n  def area: Double\n}\n")
+    os.write(root / "Circle.scala", "class Circle extends Shape {\n  def area: Double = 3\n}\n")
+    val client = LspTestClient.start(root)
+    try {
+      client.initialize(parentLenses = true)
+      client.open("Circle.scala")
+      val lenses = client.awaitUntil(ColdStartTimeoutSec, pollMs = 200)(client.codeLenses("Circle.scala"))(_.nonEmpty)
+      assertEquals(
+        lenses.map(l => (l.getRange.getStart.getLine, l.getCommand.getTitle, l.getCommand.getCommand)),
+        List((1, "↑ Shape.area", "basamake.showParent"))
+      )
+      assertEquals(client.codeLenses("Shape.scala"), Nil)
+      val parent = client.resolveParent(lenses.head)
+      assertEquals((parent.getUri.split('/').last, parent.getRange.getStart.getLine), ("Shape.scala", 1))
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
   test("run lens: with autoCompile off, already compiled output is enough") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-run-external")
     def lensesAfterStart(): Unit = {

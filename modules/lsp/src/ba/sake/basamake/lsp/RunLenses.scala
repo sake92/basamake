@@ -40,16 +40,18 @@ private[lsp] object RunLenses {
 
   /** (uri, target id, main class) */
   def parseArguments(params: ExecuteCommandParams): Either[String, (String, String, String)] = {
-    val argument = Option(params.getArguments).filterNot(_.isEmpty).map(_.get(0)).collect { case o: JsonObject => o }
-    def field(name: String) =
-      argument.flatMap(o => Option(o.get(name))).filter(_.isJsonPrimitive).map(_.getAsString)
-        .toRight(s"${params.getCommand}: missing argument '$name'")
     for {
-      uri <- field("uri")
-      target <- field("target")
-      mainClass <- field("mainClass")
+      uri <- argument(params, "uri")
+      target <- argument(params, "target")
+      mainClass <- argument(params, "mainClass")
     } yield (uri, target, mainClass)
   }
+
+  /** Field `name` of the command's only argument, an object. */
+  def argument(params: ExecuteCommandParams, name: String): Either[String, String] =
+    Option(params.getArguments).filterNot(_.isEmpty).map(_.get(0)).collect { case o: JsonObject => o }
+      .flatMap(o => Option(o.get(name))).filter(_.isJsonPrimitive).map(_.getAsString)
+      .toRight(s"${params.getCommand}: missing argument '$name'")
 
   def toJson(command: RunCommand): JsonObject = {
     def array(values: List[String]) = {

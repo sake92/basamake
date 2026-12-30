@@ -92,11 +92,12 @@ There is no type inference in source-parse mode. A member selection resolves whe
 - `WorkspaceIndex.mainClassDefinition` only maps a reported class name to its line
 - `basamake.resolveRun` compiles the target (on the connection's compile thread, also with `autoCompile=false`), then asks `jvmRunEnvironment`. The editor starts the process itself, so it owns the terminal, stdin and Ctrl+C
 
-## Implementation lenses
+## Implementation and parent lenses
 
 - Opt-in with initializationOptions `{"implementationLenses": true}`, independent of `runCommands`. Wire format: `ImplementationLenses.scala`
 - `WorkspaceIndex.implementationCounts` counts what `implementations` returns at each definition (both from `InheritanceIndex`, so SemanticDB only). The lens carries just a position; on a click the editor sends `textDocument/implementation`
 - Lenses are refreshed when indexing finishes, after every `invalidate` (`onIndexUpdated`), and when sources are deleted
+- Parent lenses (`{"parentLenses": true}`, `ParentLenses.scala`) are the reverse, for members only: `WorkspaceIndex.parentMembers` gives the nearest overridden symbol, without a lookup. `basamake.resolveParent` locates it on a click, since it may be in a cold dependency jar. Overrides of `Object`/`Any` members get no lens
 - Implementations in anonymous and other local classes are not found: their symbols are `local<N>`
 
 ## Logging & stdout

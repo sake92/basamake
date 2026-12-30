@@ -169,6 +169,41 @@ class WorkspaceIndexTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
+  test("parentMembers links overriding members to the nearest overridden one") {
+    val root = os.temp.dir(prefix = "workspace-parents")
+    try {
+      val file = root / "Parents.scala"
+      os.write(file,
+        """|package a
+           |trait Base {
+           |  def run(): Unit
+           |  def name: String
+           |}
+           |class Mid(val name: String) extends Base with Runnable {
+           |  def run(): Unit = ()
+           |  override def toString: String = name
+           |  def own: Int = 1
+           |}
+           |class Leaf extends Mid("leaf") {
+           |  override def run(): Unit = ()
+           |}
+           |object Cmp extends java.util.Comparator[String] {
+           |  def compare(a: String, b: String): Int = 0
+           |}
+           |""".stripMargin)
+      val idx = new WorkspaceIndex(root, new InMemorySymbolTable)
+      idx.initialize(List(SemanticdbFixture.compile(root)))
+      val parents = idx.parentMembers(file).map((d, parent) => (d.range.startLine, d.shortName) -> parent).toMap
+      assertEquals(parents - ((6, "run")), Map(
+        (5, "name") -> "a/Base#name().",
+        (11, "run") -> "a/Mid#run().",
+        (14, "compare") -> "java/util/Comparator#compare()."
+      ))
+      // two unrelated parents: either is right
+      assert(Set("a/Base#run().", "java/lang/Runnable#run().").contains(parents((6, "run"))), clue(parents))
+    } finally os.remove.all(root)
+  }
+
   // ═══════════════════════════════════════════════════════════════
   // sbt fixture (has real .semanticdb files)
   // ═══════════════════════════════════════════════════════════════

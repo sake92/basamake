@@ -52,6 +52,9 @@ private[indexing] final class InheritanceIndex {
     result.toSet
   }
 
+  /** What `symbol` directly names as overridden or extended, in the compiler's order (nearest first). */
+  def supersOf(symbol: String): Set[String] = withLock(supersByChild.getOrElse(symbol, Set.empty))
+
   private def removePath(path: os.Path): Unit = {
     childrenByPath.remove(path).foreach { children =>
       children.foreach { child =>

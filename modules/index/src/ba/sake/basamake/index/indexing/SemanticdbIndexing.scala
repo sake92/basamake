@@ -1,5 +1,6 @@
 package ba.sake.basamake.index.indexing
 
+import scala.collection.immutable.ListSet
 import scala.meta.internal.semanticdb.{ClassSignature, TextDocument, TextDocuments, TypeRef, Range => SdbRange}
 import com.typesafe.scalalogging.StrictLogging
 import ba.sake.basamake.index.{InMemorySymbolTable, SymbolDefinition, SymbolUtils, ReferenceOccurrence, ResolvedFile}
@@ -275,7 +276,8 @@ object SemanticdbIndexing extends StrictLogging {
             }.toSet
           case _ => Set.empty[String]
         }
-        info.symbol -> (info.overriddenSymbols.iterator.filter(_.nonEmpty).toSet ++ parents)
+        // ListSet: compilers list the nearest overridden member first
+        info.symbol -> (ListSet.from(info.overriddenSymbols.iterator.filter(_.nonEmpty)) ++ parents)
       }
       .filter(_._2.nonEmpty)
       .toMap

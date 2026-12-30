@@ -33,7 +33,13 @@ In VS Code, a lens such as **3 implementations** is shown above each of them tha
 extended or overridden somewhere in the workspace. Click it to see the list, or to jump
 straight there if there is only one.
 
-This needs SemanticDB, so the lens appears after the first successful compile and is
+In the other direction, a lens such as **↑ Shape.area** is shown above members that
+override something. Click it to go to the overridden member, also when it is in a
+dependency or the JDK. If that library is still being indexed, Basamake asks you to try
+again shortly. Overrides of `toString`, `equals` and other members that every class has
+don't get this lens.
+
+Both need SemanticDB, so they appear after the first successful compile and are
 updated by each following one. Anonymous classes (`new Shape { ... }`) are not included.
 
 ## Dependency and JDK sources

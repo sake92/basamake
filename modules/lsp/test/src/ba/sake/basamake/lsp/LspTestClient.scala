@@ -38,13 +38,14 @@ final class LspTestClient private (
     timings.foreach { case (n, ms) => println(f"  $n%-24s $ms%5d ms") }
   }
 
-  def initialize(runCommands: Boolean = false, implementationLenses: Boolean = false): Unit = {
+  def initialize(runCommands: Boolean = false, implementationLenses: Boolean = false, parentLenses: Boolean = false): Unit = {
     val params = new InitializeParams()
-    val codeLenses = runCommands || implementationLenses
+    val codeLenses = runCommands || implementationLenses || parentLenses
     if (codeLenses) {
       val options = new com.google.gson.JsonObject()
       options.addProperty("runCommands", runCommands)
       options.addProperty("implementationLenses", implementationLenses)
+      options.addProperty("parentLenses", parentLenses)
       params.setInitializationOptions(options)
       val workspace = new WorkspaceClientCapabilities()
       workspace.setCodeLens(new CodeLensWorkspaceCapabilities(true))
@@ -160,6 +161,14 @@ final class LspTestClient private (
       .get(60, TimeUnit.SECONDS).asScala.toList
 
   def codeLensRefreshes: Int = client.codeLensRefreshes.get()
+
+  /** What the editor does on a click on a parent lens. */
+  def resolveParent(lens: CodeLens): Location = {
+    val params = new ExecuteCommandParams("basamake.resolveParent", lens.getCommand.getArguments)
+    val result = proxy.getWorkspaceService.executeCommand(params).get(60, TimeUnit.SECONDS)
+    val gson = new com.google.gson.Gson()
+    gson.fromJson(gson.toJsonTree(result), classOf[Location])
+  }
 
   /** What the editor does on a click: resolve the lens' first target. Left = error shown to the user. */
   def resolveRun(lens: CodeLens): Either[String, com.google.gson.JsonObject] = {

@@ -69,6 +69,10 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   @volatile private var runCommandsEnabled = false
   /** Same for `{"implementationLenses": true}` and `basamake.showImplementations`. */
   @volatile private var implementationLensesEnabled = false
+  /** Same for `{"parentLenses": true}` and `basamake.showParent`. */
+  @volatile private var parentLensesEnabled = false
+  /** Lenses that change with the inheritance data of the index. */
+  private def inheritanceLensesEnabled = implementationLensesEnabled || parentLensesEnabled
   /** Tells the client to ask for code lenses again; no-op if it can't. */
   @volatile private var refreshCodeLenses: () => Unit = () => ()
   // An unanswered request is retried on the next open; this set only avoids
@@ -109,10 +113,13 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     capabilities.setWorkspace(wsCaps)
     runCommandsEnabled = RunLenses.isSupportedBy(params)
     implementationLensesEnabled = ImplementationLenses.isSupportedBy(params)
-    if (runCommandsEnabled || implementationLensesEnabled) capabilities.setCodeLensProvider(new CodeLensOptions(false))
-    if (runCommandsEnabled) {
-      capabilities.setExecuteCommandProvider(new ExecuteCommandOptions(java.util.List.of(RunLenses.ResolveRunCommand)))
-    }
+    parentLensesEnabled = ParentLenses.isSupportedBy(params)
+    if (runCommandsEnabled || inheritanceLensesEnabled) capabilities.setCodeLensProvider(new CodeLensOptions(false))
+    val commands = List(
+      Option.when(runCommandsEnabled)(RunLenses.ResolveRunCommand),
+      Option.when(parentLensesEnabled)(ParentLenses.ResolveParentCommand)
+    ).flatten
+    if (commands.nonEmpty) capabilities.setExecuteCommandProvider(new ExecuteCommandOptions(commands.asJava))
     if (RunLenses.canRefresh(params)) refreshCodeLenses = () => client.foreach(_.refreshCodeLenses())
     // Progress needs the client's window/workDoneProgress/create handler, which
     // vscode-languageclient registers only AFTER the initialize handshake completes
@@ -132,8 +139,8 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
         case e: Exception => logger.error(s"Failed to initialize workspace index: ${e.getMessage}")
       } finally {
         workspaceIndexingDone.set(true)
-        // lenses need the index: for the line of a main class, and for implementations
-        if (implementationLensesEnabled || bspManager.hasMainClasses) refreshCodeLenses()
+        // lenses need the index: for the line of a main class, and for inheritance
+        if (inheritanceLensesEnabled || bspManager.hasMainClasses) refreshCodeLenses()
       }
     })
     // Dependency sources are NOT indexed eagerly: lookups fast-miss on cold jars
@@ -159,7 +166,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       warmDeps,
       workDoneProgress,
       onMainClassesChanged = Option.when(runCommandsEnabled)(refreshCodeLenses),
-      onIndexUpdated = if (implementationLensesEnabled) refreshCodeLenses else () => ()
+      onIndexUpdated = if (inheritanceLensesEnabled) refreshCodeLenses else () => ()
     )
     CompletableFuture.completedFuture(new InitializeResult(capabilities))
   }
@@ -505,24 +512,35 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
         val implementationLenses = for {
           (definition, count) <- if (implementationLensesEnabled) workspaceIndex.implementationCounts(path) else Vector.empty
         } yield ImplementationLenses.lens(uri, rangeOf(definition), count)
-        runLenses ++ implementationLenses
+        val parentLenses = for {
+          (definition, parent) <- if (parentLensesEnabled) workspaceIndex.parentMembers(path) else Vector.empty
+        } yield ParentLenses.lens(uri, rangeOf(definition), parent)
+        runLenses ++ implementationLenses ++ parentLenses
       }
       lenses.sortBy(l => (l.getRange.getStart.getLine, l.getRange.getStart.getCharacter)).asJava
     }, navigationExecutor)
 
   override def executeCommand(params: ExecuteCommandParams): CompletableFuture[Object] =
     CompletableFuture.supplyAsync(() => {
-      val result = params.getCommand match {
+      val result: Either[String, Object] = params.getCommand match {
         case RunLenses.ResolveRunCommand =>
-          RunLenses.parseArguments(params).flatMap((uri, target, mainClass) => bspManager.resolveRun(uri, target, mainClass))
+          RunLenses.parseArguments(params).flatMap((uri, target, mainClass) => bspManager.resolveRun(uri, target, mainClass)).map(RunLenses.toJson)
+        case ParentLenses.ResolveParentCommand =>
+          ParentLenses.parseArguments(params).flatMap(resolveParent)
         case other => Left(s"Unknown command: $other")
       }
       result match {
-        case Right(command) => RunLenses.toJson(command)
+        case Right(value) => value
         case Left(message) =>
           throw new ResponseErrorException(new ResponseError(ResponseErrorCode.RequestFailed, message, null))
       }
     }, navigationExecutor)
+
+  private def resolveParent(uri: String, symbol: String): Either[String, Location] =
+    workspaceIndex.getSymbol(symbol, bspManager.dependencySourcesFor(uri))
+      .map(definition => toLspLocation(definition, unsavedPositions(definition.path)))
+      // a lookup in a dependency that is not indexed yet misses, and starts the indexing
+      .toRight(s"No source found for ${ParentLenses.displayName(symbol)}. If its library is still being indexed, try again shortly.")
 
   private def readText(path: os.Path): Option[String] =
     try Some(os.read(path))
