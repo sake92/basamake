@@ -63,6 +63,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
    </div>
    <h1 id="navigation--indexing">Navigation &amp; indexing<a href="#navigation--indexing" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h1>
    <p>Basamake supports <strong>go to definition</strong> and <strong>find references</strong> for Scala and Java. sbt build definitions (<code>.sbt</code> files) are indexed too — vals and defs in <code>build.sbt</code>/<code>project/*.sbt</code> support go to definition, references, and hover. This page explains how they are resolved.</p>
+   <p>In VS Code, <code>Ctrl+click</code> (<code>Cmd+click</code> on macOS) on a name goes to its definition. On the definition itself, it shows the references instead, or jumps to the only one.</p>
    <h2 id="workspace-index">Workspace index<a href="#workspace-index" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>When a workspace is opened, Basamake builds an index of all definitions and references:</p>
    <ol>
