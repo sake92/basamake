@@ -78,6 +78,10 @@ final class LspTestClient private (
       new TextDocumentItem(p.toNIO.toUri.toString, "scala", 1, os.read(p))))
   }
 
+  def format(relPath: String): List[TextEdit] =
+    proxy.getTextDocumentService.formatting(new DocumentFormattingParams(new TextDocumentIdentifier(uriOf(relPath)), new FormattingOptions(2, true)))
+      .get(120, TimeUnit.SECONDS).asScala.toList
+
   /** Write new content to disk AND push it through the LSP (Full sync). */
   def replaceAndSave(relPath: String, newContent: String): Unit = {
     val p = projectRoot / os.RelPath(relPath)

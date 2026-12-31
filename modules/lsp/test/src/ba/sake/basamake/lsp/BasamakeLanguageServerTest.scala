@@ -379,4 +379,48 @@ class BasamakeLanguageServerTest extends FunSuite {
       assertEquals(highlightsAt(3, 11), List(definition, first))
     } finally os.remove.all(root)
   }
+
+  test("formatting works on the unsaved text and is registered for Scala only") {
+    val root = os.temp.dir(prefix = "lsp-format")
+    try {
+      os.write(root / ".scalafmt.conf", "version = 3.8.3\nrunner.dialect = scala3\n")
+      val file = root / "A.scala"
+      os.write(file, "object Saved\n")
+      val client = new TestLanguageClient
+      val server = new BasamakeLanguageServer(root)
+      server.connect(client)
+      val params = new InitializeParams()
+      val capabilities = new ClientCapabilities()
+      capabilities.setTextDocument(new TextDocumentClientCapabilities())
+      capabilities.getTextDocument.setFormatting(new FormattingCapabilities(true))
+      capabilities.setWindow(new WindowClientCapabilities())
+      capabilities.getWindow.setWorkDoneProgress(true)
+      params.setCapabilities(capabilities)
+      assertEquals(server.initialize(params).get(10, TimeUnit.SECONDS).getCapabilities.getDocumentFormattingProvider, null)
+      server.initialized(new InitializedParams())
+      val List(("textDocument/formatting", options: DocumentFormattingRegistrationOptions)) = client.registrations.asScala.toList: @unchecked
+      assertEquals(options.getDocumentSelector.asScala.map(_.getLanguage).toList, List("scala"))
+
+      val uri = file.toNIO.toUri.toString
+      server.didOpen(new DidOpenTextDocumentParams(new TextDocumentItem(uri, "scala", 1, os.read(file))))
+      server.didChange(new DidChangeTextDocumentParams(
+        new VersionedTextDocumentIdentifier(uri, 2),
+        java.util.List.of(new TextDocumentContentChangeEvent("object A {\n  val x = 1\n  val y=2\n}\n"))))
+      val edits = server.formatting(new DocumentFormattingParams(new TextDocumentIdentifier(uri), new FormattingOptions(2, true)))
+        .get(120, TimeUnit.SECONDS).asScala.toList
+      assertEquals(edits, List(new TextEdit(new Range(new Position(2, 0), new Position(3, 0)), "  val y = 2\n")))
+      server.cleanup()
+    } finally os.remove.all(root)
+  }
+
+  test("clients without dynamic registration get formatting for everything") {
+    val root = os.temp.dir(prefix = "lsp-format-static")
+    try {
+      val server = new BasamakeLanguageServer(root)
+      server.connect(new TestLanguageClient)
+      val capabilities = server.initialize(new InitializeParams()).get(10, TimeUnit.SECONDS).getCapabilities
+      assert(capabilities.getDocumentFormattingProvider.getLeft.booleanValue())
+      server.cleanup()
+    } finally os.remove.all(root)
+  }
 }

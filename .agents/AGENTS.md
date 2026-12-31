@@ -104,6 +104,13 @@ There is no type inference in source-parse mode. A member selection resolves whe
 - Suites run in `TestLauncher` (module `modules-test-launcher`), which drives any framework through sbt's test-interface. It runs in the tested project's JVM, so it is plain Java 11 without other dependencies. `TestFrameworks.launcherJar` copies it and the test-interface from the server JAR to `.basamake/test-launcher/` and puts it last on the classpath; a new class of the launcher must be added to `launcherResources`
 - `buildTarget/test` is not used: deder reports no test output, sbt only a total for munit, Mill 1.4.2 answered with an internal error. Scala CLI 1.19.0 leaves `jvmOptions` empty in both environments
 
+## Formatting
+
+- `ScalafmtFormatter` uses `scalafmt-dynamic-core`, which loads the version from the root `.scalafmt.conf` in its own classloader. The `scalafmt-dynamic` artifact is avoided, as it brings a second Coursier; downloads go through `coursierapi` instead
+- It caches failed downloads too, so the instance is replaced after one. Its default reporter prints to stdout; ours only logs, and `Main` points `System.out` to stderr for whatever a scalafmt version prints
+- Registered dynamically for Scala only, because the extension also sends Java documents and VS Code would list us as a Java formatter
+- `LineEdits` returns only changed lines. scalafmt is loaded on `didOpen`, since VS Code gives up on a slow format on save
+
 ## Implementation and parent lenses
 
 - Opt-in with initializationOptions `{"implementationLenses": true}`, independent of `runCommands`. Wire format: `ImplementationLenses.scala`

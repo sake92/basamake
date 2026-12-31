@@ -26,6 +26,12 @@ final class TestLanguageClient extends LanguageClient {
   }
   override def telemetryEvent(x: Any): Unit = ()
   override def showMessage(p: MessageParams): Unit = ()
+  /** (method, options) */
+  val registrations = new CopyOnWriteArrayList[(String, Object)]()
+  override def registerCapability(p: RegistrationParams): CompletableFuture[Void] = {
+    p.getRegistrations.forEach(r => registrations.add((r.getMethod, r.getRegisterOptions)))
+    CompletableFuture.completedFuture(null)
+  }
   override def showMessageRequest(p: ShowMessageRequestParams): CompletableFuture[MessageActionItem] = {
     messageRequests.add(p)
     val response = messageRequestResponseTitle.flatMap { title =>

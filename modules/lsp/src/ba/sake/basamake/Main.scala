@@ -34,6 +34,8 @@ object Main extends StrictLogging {
     logger.info(s"Java: ${System.getProperty("java.version")}")
 
     val autoFlushOut = PrintStream(System.out, true, "UTF-8")
+    // whatever a library prints, such as a project's scalafmt version, must not end up in the protocol
+    System.setOut(System.err)
     val server = BasamakeLanguageServer(projectRoot)
     val launcher = LSPLauncher.createServerLauncher(server, System.in, autoFlushOut)
     server.connect(launcher.getRemoteProxy)

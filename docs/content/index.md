@@ -17,7 +17,7 @@ and gives you the essentials:
 - **Cached indexes** for dependency jars and JDK sources — fast startup and snappy navigation
 - **Hover and completion** for Scala files, using the build target's presentation compiler
 
-No rename refactoring or formatting. Just the tools needed to
+No rename refactoring. Just the tools needed to
 navigate, understand, and edit Scala code — fast and stable.
 
 > **New here?** Start with the [Getting started tutorial](/tutorials/getting-started.html),
@@ -40,6 +40,7 @@ navigate, understand, and edit Scala code — fast and stable.
 - file outline, and search of classes and members across the workspace
 - type and documentation on hover for Scala files
 - code completion for Scala files
+- formatting with scalafmt
 - build diagnostics from BSP servers
 - run Scala and Java main classes, and test suites, from VS Code
 - multiple BSP servers per workspace, lazily started
@@ -54,6 +55,7 @@ navigate, understand, and edit Scala code — fast and stable.
   - [Use the build tool only for compiling](/how-tos/build-tool-only-compiling.html)
   - [Run an app from the editor](/how-tos/run-an-app.html)
   - [Run tests from the editor](/how-tos/run-tests.html)
+  - [Format code](/how-tos/format-code.html)
 - [Reference](/reference/index.html)
   - [Configuration](/reference/configuration.html)
 - [Explanation](/explanation/index.html)

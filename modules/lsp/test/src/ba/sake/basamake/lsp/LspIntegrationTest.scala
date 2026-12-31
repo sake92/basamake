@@ -462,6 +462,21 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
+  test("formatting: only the badly formatted line is sent back") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-format")
+    os.write(root / ".scalafmt.conf", "version = 3.8.3\nrunner.dialect = scala3\n")
+    os.write(root / "Ugly.scala", "object Ugly {\n  val a = 1\n  val b=2\n}\n")
+    val client = LspTestClient.start(root)
+    try {
+      client.initialize()
+      client.open("Ugly.scala")
+      assertEquals(client.format("Ugly.scala").map(e => (e.getRange.getStart.getLine, e.getRange.getEnd.getLine, e.getNewText)), List((2, 3, "  val b = 2\n")))
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
   test("implementation lens: compile → lens on the trait and its def → click finds them → new implementation is counted") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-implementations")
     os.write(root / "Shape.scala", "trait Shape {\n  def area: Double\n}\n")

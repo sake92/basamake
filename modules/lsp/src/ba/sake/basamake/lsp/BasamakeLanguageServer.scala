@@ -57,6 +57,11 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   )
   private val bspManager = BspManager(workspacePath, workspaceIndex, depsSymbolTable, basamakeConfig)
   private val hoverProvider = HoverProvider(workspaceIndex)
+  private val formatter = new ScalafmtFormatter(
+    workspacePath,
+    message => client.foreach(_.showMessage(new MessageParams(MessageType.Error, message))),
+    version => load => withProgress(s"Loading scalafmt $version")(load())
+  )
   private val scaladocMarkdown = MtagsScaladocMarkdown()
   private val presentationHover = new PresentationCompilerHover(
     workspacePath,
@@ -82,6 +87,9 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   @volatile private var implementationLensesEnabled = false
   /** Same for `{"parentLenses": true}` and `basamake.showParent`. */
   @volatile private var parentLensesEnabled = false
+  /** The client can be told which files we format. */
+  @volatile private var registersFormatting = false
+  @volatile private var showsProgress = false
   /** Lenses that change with the inheritance data of the index. */
   private def inheritanceLensesEnabled = implementationLensesEnabled || parentLensesEnabled
   /** Tells the client to ask for code lenses again; no-op if it can't. */
@@ -147,6 +155,12 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       .map(_.booleanValue()) // java.lang.Boolean → scala.Boolean
       .getOrElse(false)
     progressReporter.setEnabled(workDoneProgress)
+    showsProgress = workDoneProgress
+    registersFormatting = Option(params.getCapabilities)
+      .flatMap(c => Option(c.getTextDocument))
+      .flatMap(t => Option(t.getFormatting))
+      .exists(f => java.lang.Boolean.TRUE == f.getDynamicRegistration)
+    if (!registersFormatting) capabilities.setDocumentFormattingProvider(true)
 
     val (roots, warmDeps) = BspWarmStart.load(workspacePath)
     Thread.ofVirtual().start(() => {
@@ -188,6 +202,19 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     CompletableFuture.completedFuture(new InitializeResult(capabilities))
   }
 
+  /** Formatting is registered for Scala only: clients also send us Java files, and would
+    * count us among the formatters for those. */
+  override def initialized(params: InitializedParams): Unit =
+    if (registersFormatting) client.foreach { c =>
+      val options = new DocumentFormattingRegistrationOptions()
+      options.setDocumentSelector(java.util.List.of(new DocumentFilter("scala", "file", null)))
+      c.registerCapability(new RegistrationParams(java.util.List.of(new Registration("basamake-formatting", "textDocument/formatting", options))))
+        .exceptionally { e =>
+          logger.warn("Failed to register formatting", e)
+          null
+        }
+    }
+
   override def shutdown(): CompletableFuture[Object] = {
     logger.debug("Shutdown...")
     cleanup()
@@ -205,6 +232,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     navigationExecutor.shutdown()
     fileEventExecutor.shutdown()
     presentationHover.shutdown()
+    formatter.close()
     scaladocMarkdown.close()
     bspManager.shutdown()
   }
@@ -303,6 +331,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     // semanticdb) used to run on the lsp4j message thread and stall ALL LSP
     // traffic for seconds; the per-path lock in WorkspaceIndex makes requests
     // on this file wait for its parse instead of racing it
+    Thread.ofVirtual().start(() => formatter.warmUp(path))
     Thread.ofVirtual().start(() => {
       workspaceIndex.onDidOpen(path)
       bspManager.poke(uri, compile = true)
@@ -611,6 +640,40 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       .map(definition => toLspLocation(definition, unsavedPositions(definition.path)))
       // a lookup in a dependency that is not indexed yet misses, and starts the indexing
       .toRight(s"No source found for ${ParentLenses.displayName(symbol)}. If its library is still being indexed, try again shortly.")
+
+  override def formatting(params: DocumentFormattingParams): CompletableFuture[java.util.List[? <: TextEdit]] = {
+    // read before the next message can change it: the edits only fit this text
+    val document = filePath(params.getTextDocument.getUri).flatMap(path => Option(openDocumentTexts.get(path)).map(path -> _))
+    CompletableFuture.supplyAsync(() => {
+      val edits = for {
+        (path, text) <- document
+        formatted <- formatter.format(path, text)
+      } yield LineEdits.between(text, formatted)
+      edits.getOrElse(Nil).asJava
+    }, navigationExecutor)
+  }
+
+  /** Shows `title` in the editor while `action` runs, if it can. */
+  private def withProgress[T](title: String)(action: => T): T = {
+    import org.eclipse.lsp4j.jsonrpc.messages.Either as LspEither
+    val token = LspEither.forLeft[String, Integer](s"basamake-${java.util.UUID.randomUUID()}")
+    def send(value: WorkDoneProgressNotification): Unit = client.get.notifyProgress(new ProgressParams(token, LspEither.forLeft(value)))
+    val shown = showsProgress && client.isDefined && {
+      try {
+        client.get.createProgress(new WorkDoneProgressCreateParams(token)).get(5, java.util.concurrent.TimeUnit.SECONDS)
+        val begin = new WorkDoneProgressBegin()
+        begin.setTitle(title)
+        send(begin)
+        true
+      } catch {
+        case e: Exception =>
+          logger.debug(s"No progress shown for: $title", e)
+          false
+      }
+    }
+    try action
+    finally if (shown) send(new WorkDoneProgressEnd())
+  }
 
   /** `parse` of the text in the editor, else on disk. While an open file has syntax
     * errors (None), its last result from `lastGood`. */

@@ -17,5 +17,5 @@ Minimalistic Scala LSP server ("just the bare minimum to get work done, no fancy
 
 ## Scope
 
-- In: navigation (definition/references/documentSymbol), BSP diagnostics, multiple BSP servers per workspace, SemanticDB + source-parsing index, dependency/JDK symbol cache
-- Out (explicitly non-goals): code completion, hover, rename, formatting, workspace symbols
+- In: formatting with scalafmt, navigation (definition/references/documentSymbol), BSP diagnostics, multiple BSP servers per workspace, SemanticDB + source-parsing index, dependency/JDK symbol cache
+- Out (explicitly non-goals): code completion, hover, rename, workspace symbols

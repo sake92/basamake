@@ -108,6 +108,8 @@ local const lspModules =
         // the server: Scala 2 uses mtags and Scala 3 uses its compiler artifact.
         "io.get-coursier:interface:1.0.28"
         "org.scalameta:mtags-interfaces:1.6.7"
+        // Without its default downloader, which would bring a second Coursier.
+        "org.scalameta::scalafmt-dynamic-core:3.11.5"
       }
     }
     testTemplate = (template.asTest()) {
