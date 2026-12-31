@@ -410,6 +410,53 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
+  test("test lens: compile → lens on each suite → resolved command really runs the tests, also failing ones") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-test")
+    os.write(root / "deps.scala", "//> using test.dep org.scalameta::munit::1.0.4\n//> using test.dep org.scalatest::scalatest::3.2.19\n")
+    os.write(root / "MunitSuite.test.scala",
+      """|package checks
+         |
+         |class MunitSuite extends munit.FunSuite {
+         |  test("good") { println("munit ran") }
+         |}
+         |""".stripMargin)
+    os.write(root / "ScalaTestSuite.test.scala",
+      """|package checks
+         |
+         |class ScalaTestSuite extends org.scalatest.funsuite.AnyFunSuite {
+         |  test("bad one") { assert(1 == 2) }
+         |}
+         |""".stripMargin)
+    val client = LspTestClient.start(root)
+    def run(relPath: String): os.CommandResult = {
+      val command = client.resolveTest(client.codeLenses(relPath).head).fold(fail(_), identity)
+      def strings(name: String) = command.getAsJsonArray(name).asScala.map(_.getAsString).toList
+      os.proc(command.get("java").getAsString, strings("jvmOptions"), command.get("mainClass").getAsString, strings("arguments"))
+        .call(
+          cwd = os.Path(command.get("cwd").getAsString),
+          env = Map("CLASSPATH" -> strings("classpath").mkString(java.io.File.pathSeparator)),
+          check = false
+        )
+    }
+    try {
+      client.initialize(testCommands = true)
+      client.open("MunitSuite.test.scala")
+      val lenses = client.awaitUntil(ColdStartTimeoutSec, pollMs = 200)(client.codeLenses("MunitSuite.test.scala"))(_.nonEmpty)
+      assertEquals(lenses.map(l => (l.getCommand.getCommand, l.getCommand.getTitle, l.getRange.getStart.getLine)), List(("basamake.test", "▶ Test", 2)))
+      assertEquals(client.codeLenses("Main.scala"), Nil, "no Run lens without runCommands")
+
+      val passed = run("MunitSuite.test.scala")
+      assertEquals(passed.exitCode, 0)
+      assert(passed.out.text().contains("munit ran"), passed.out.text())
+      val failed = run("ScalaTestSuite.test.scala")
+      assertEquals(failed.exitCode, 1)
+      assert(failed.out.text().contains("bad one *** FAILED ***"), failed.out.text())
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
   test("implementation lens: compile → lens on the trait and its def → click finds them → new implementation is counted") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-implementations")
     os.write(root / "Shape.scala", "trait Shape {\n  def area: Double\n}\n")

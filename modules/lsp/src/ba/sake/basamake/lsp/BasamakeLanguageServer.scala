@@ -69,6 +69,10 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   /** The client declared (initializationOptions `{"runCommands": true}`) that it
     * implements the `basamake.run` command our code lenses point to. */
   @volatile private var runCommandsEnabled = false
+  /** Same for `{"testCommands": true}` and `basamake.test`. */
+  @volatile private var testCommandsEnabled = false
+  /** Lenses that need the main classes or test suites of the build. */
+  private def launchLensesEnabled = runCommandsEnabled || testCommandsEnabled
   /** Same for `{"implementationLenses": true}` and `basamake.showImplementations`. */
   @volatile private var implementationLensesEnabled = false
   /** Same for `{"parentLenses": true}` and `basamake.showParent`. */
@@ -116,11 +120,13 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     wsCaps.setFileOperations(fileOps)
     capabilities.setWorkspace(wsCaps)
     runCommandsEnabled = RunLenses.isSupportedBy(params)
+    testCommandsEnabled = TestLenses.isSupportedBy(params)
     implementationLensesEnabled = ImplementationLenses.isSupportedBy(params)
     parentLensesEnabled = ParentLenses.isSupportedBy(params)
-    if (runCommandsEnabled || inheritanceLensesEnabled) capabilities.setCodeLensProvider(new CodeLensOptions(false))
+    if (launchLensesEnabled || inheritanceLensesEnabled) capabilities.setCodeLensProvider(new CodeLensOptions(false))
     val commands = List(
       Option.when(runCommandsEnabled)(RunLenses.ResolveRunCommand),
+      Option.when(testCommandsEnabled)(TestLenses.ResolveTestCommand),
       Option.when(parentLensesEnabled)(ParentLenses.ResolveParentCommand)
     ).flatten
     if (commands.nonEmpty) capabilities.setExecuteCommandProvider(new ExecuteCommandOptions(commands.asJava))
@@ -143,8 +149,8 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
         case e: Exception => logger.error(s"Failed to initialize workspace index: ${e.getMessage}")
       } finally {
         workspaceIndexingDone.set(true)
-        // lenses need the index: for the line of a main class, and for inheritance
-        if (inheritanceLensesEnabled || bspManager.hasMainClasses) refreshCodeLenses()
+        // lenses need the index: for the line of a main class or test suite, and for inheritance
+        if (inheritanceLensesEnabled || bspManager.hasRunnables) refreshCodeLenses()
       }
     })
     // Dependency sources are NOT indexed eagerly: lookups fast-miss on cold jars
@@ -169,7 +175,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       client.get,
       warmDeps,
       workDoneProgress,
-      onMainClassesChanged = Option.when(runCommandsEnabled)(refreshCodeLenses),
+      onRunnablesChanged = Option.when(launchLensesEnabled)(refreshCodeLenses),
       onIndexUpdated = if (inheritanceLensesEnabled) refreshCodeLenses else () => ()
     )
     CompletableFuture.completedFuture(new InitializeResult(capabilities))
@@ -545,13 +551,17 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
           (className, mains) <- if (runCommandsEnabled) bspManager.mainClassesFor(uri).groupBy(_.className).toList else Nil
           definition <- workspaceIndex.mainClassDefinition(path, className)
         } yield RunLenses.lens(uri, rangeOf(definition), className, mains)
+        val testLenses = for {
+          (suite, suites) <- if (testCommandsEnabled) bspManager.testSuitesFor(uri).groupBy(_.className).toList else Nil
+          definition <- workspaceIndex.mainClassDefinition(path, suite)
+        } yield TestLenses.lens(uri, rangeOf(definition), suite, suites)
         val implementationLenses = for {
           (definition, count) <- if (implementationLensesEnabled) workspaceIndex.implementationCounts(path) else Vector.empty
         } yield ImplementationLenses.lens(uri, rangeOf(definition), count)
         val parentLenses = for {
           (definition, parent) <- if (parentLensesEnabled) workspaceIndex.parentMembers(path) else Vector.empty
         } yield ParentLenses.lens(uri, rangeOf(definition), parent)
-        runLenses ++ implementationLenses ++ parentLenses
+        runLenses ++ testLenses ++ implementationLenses ++ parentLenses
       }
       lenses.sortBy(l => (l.getRange.getStart.getLine, l.getRange.getStart.getCharacter)).asJava
     }, navigationExecutor)
@@ -561,6 +571,8 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       val result: Either[String, Object] = params.getCommand match {
         case RunLenses.ResolveRunCommand =>
           RunLenses.parseArguments(params).flatMap((uri, target, mainClass) => bspManager.resolveRun(uri, target, mainClass)).map(RunLenses.toJson)
+        case TestLenses.ResolveTestCommand =>
+          TestLenses.parseArguments(params).flatMap((uri, target, suite) => bspManager.resolveTest(uri, target, suite)).map(RunLenses.toJson)
         case ParentLenses.ResolveParentCommand =>
           ParentLenses.parseArguments(params).flatMap(resolveParent)
         case other => Left(s"Unknown command: $other")

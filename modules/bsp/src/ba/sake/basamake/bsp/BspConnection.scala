@@ -70,14 +70,17 @@ class BspConnection (
   /** target → main classes the build server reported after its last compile, starting with the saved ones. */
   private val mainClassesByTarget = new ConcurrentHashMap[BuildTargetIdentifier, List[String]]()
   persistedTargets.filter(_.mainClasses.nonEmpty).foreach(t => mainClassesByTarget.put(new BuildTargetIdentifier(t.id), t.mainClasses))
+  /** Same for test suites. */
+  private val testSuitesByTarget = new ConcurrentHashMap[BuildTargetIdentifier, List[BspTestSuite]]()
+  persistedTargets.filter(_.testSuites.nonEmpty).foreach(t => testSuitesByTarget.put(new BuildTargetIdentifier(t.id), t.testSuites))
 
   /** Set while the handshake is past its sources but not finished. */
   @volatile private var handshakeServer: Option[BuildServer & ScalaBuildServer] = None
-  /** Files whose compile was requested before the connection was ready: they are compiled early, for their main classes. */
-  private val earlyMainClassUris = ConcurrentHashMap.newKeySet[String]()
+  /** Files whose compile was requested before the connection was ready: they are compiled early, for their main classes and test suites. */
+  private val earlyRunnableUris = ConcurrentHashMap.newKeySet[String]()
   private val writeLock = new java.util.concurrent.locks.ReentrantLock()
 
-  /** Targets whose main classes must be re-read after an external compile, and the request count (debounce). */
+  /** Targets whose main classes and test suites must be re-read after an external compile, and the request count (debounce). */
   private val externalCompiles = new java.util.concurrent.atomic.AtomicLong()
   private val externallyCompiledTargets = ConcurrentHashMap.newKeySet[BuildTargetIdentifier]()
 
@@ -161,7 +164,7 @@ class BspConnection (
       } finally {
         spawning = false
         handshakeServer = None
-        earlyMainClassUris.clear()
+        earlyRunnableUris.clear()
       }
     } finally {
       spawnLock.unlock()
@@ -204,8 +207,8 @@ class BspConnection (
     if (closed) return
     if (!autoCompile) { poke(); return }
     if (!alive) {
-      earlyMainClassUris.add(uri)
-      requestEarlyMainClasses()
+      earlyRunnableUris.add(uri)
+      requestEarlyRunnables()
       if (spawning) {
         // targets are unknown until the first handshake completes
         pendingCompileUris.add(uri)
@@ -273,39 +276,54 @@ class BspConnection (
     }
   }
 
-  // ---- running main classes ----
+  // ---- running main classes and tests ----
 
   /** Main classes of the JVM targets owning `uri`. Cached, no RPC; works before the
     * connection is up, from what an earlier session saved. */
-  def mainClassesFor(uri: String): List[RunnableMain] = {
+  def mainClassesFor(uri: String): List[RunnableClass] =
+    runnablesFor(uri)(tid => mainClassesByTarget.getOrDefault(tid, Nil))
+
+  /** Same as [[mainClassesFor]], for the suites of test frameworks we can launch. */
+  def testSuitesFor(uri: String): List[RunnableClass] =
+    runnablesFor(uri) { tid =>
+      testSuitesByTarget.getOrDefault(tid, Nil).filter(s => TestRunners.commandFor(s.framework, s.className).isDefined).map(_.className)
+    }
+
+  private def runnablesFor(uri: String)(classNames: BuildTargetIdentifier => List[String]): List[RunnableClass] = {
     val live = sourceDirsByTarget
     val sourceDirs =
       if (live.nonEmpty) live
       else persistedTargets.map(t => new BuildTargetIdentifier(t.id) -> t.sourceDirs).toMap
     for {
       tid <- BspConnection.targetIdsForUri(uri, sourceDirs)
-      className <- mainClassesByTarget.getOrDefault(tid, Nil)
-    } yield RunnableMain(tid, displayNameOf(tid).getOrElse(tid.getUri), className)
+      className <- classNames(tid)
+    } yield RunnableClass(tid, displayNameOf(tid).getOrElse(tid.getUri), className)
   }
 
   private def displayNameOf(tid: BuildTargetIdentifier): Option[String] =
     targetsById.get(tid).flatMap(t => Option(t.getDisplayName))
       .orElse(persistedTargets.find(_.id == tid.getUri).flatMap(_.displayName))
 
-  def hasMainClasses: Boolean = mainClassesByTarget.values().asScala.exists(_.nonEmpty)
+  def hasRunnables: Boolean =
+    mainClassesByTarget.values().asScala.exists(_.nonEmpty) || testSuitesByTarget.values().asScala.exists(_.nonEmpty)
 
-  /** Ask the build server for the main classes of `targetIds`. Only call this right
+  /** Ask the build server for the main classes and test suites of `targetIds`. Only call this right
     * after a compile: sbt compiles the targets to answer. Does not wait — some
     * servers never answer requests they don't support. */
-  def refreshMainClasses(targetIds: List[BuildTargetIdentifier]): Unit = {
+  def refreshRunnables(targetIds: List[BuildTargetIdentifier]): Unit = {
     buildServer match {
-      case Some(server: ScalaBuildServer) if alive => fetchMainClasses(server, targetIds)
+      case Some(server: ScalaBuildServer) if alive => fetchRunnables(server, targetIds)
       case _ => ()
     }
   }
 
-  private def fetchMainClasses(server: ScalaBuildServer, targetIds: List[BuildTargetIdentifier]): Unit = {
+  private def fetchRunnables(server: ScalaBuildServer, targetIds: List[BuildTargetIdentifier]): Unit = {
     val jvmTargets = targetIds.filter(tid => targetsById.get(tid).forall(BspConnection.isJvmTarget))
+    fetchMainClasses(server, jvmTargets)
+    fetchTestSuites(server, jvmTargets.filter(tid => targetsById.get(tid).exists(BspConnection.canTest)))
+  }
+
+  private def fetchMainClasses(server: ScalaBuildServer, jvmTargets: List[BuildTargetIdentifier]): Unit =
     if (jvmTargets.nonEmpty && capabilities.getRunProvider != null) {
       // deprecated in favor of jvmRunEnvironment, whose mainClasses sbt and scala-cli leave empty
       server.buildTargetScalaMainClasses(new ScalaMainClassesParams(jvmTargets.asJava))
@@ -317,40 +335,66 @@ class BspConnection (
               val classNames = Option(item.getClasses).toList.flatMap(_.asScala).map(_.getClassName).distinct
               mainClassesByTarget.put(item.getTarget, classNames) != classNames
             }
-            if (changes.contains(true)) {
-              events.onMainClassesChanged()
-              // before that, not everything to save is known; the end of the handshake saves it
-              if (alive) writeTargetData()
-            }
+            if (changes.contains(true)) onRunnablesFetched()
           }
         }
     }
+
+  private def fetchTestSuites(server: ScalaBuildServer, testTargets: List[BuildTargetIdentifier]): Unit =
+    if (testTargets.nonEmpty && capabilities.getTestProvider != null) {
+      // deprecated in favor of jvmTestEnvironment, whose mainClasses only deder fills, without the framework
+      server.buildTargetScalaTestClasses(new ScalaTestClassesParams(testTargets.asJava))
+        .orTimeout(spec.compileTimeoutSec, TimeUnit.SECONDS)
+        .whenComplete { (result, error) =>
+          if (error != null) logger.debug(s"scalaTestClasses failed: ${error.getMessage}")
+          else {
+            // one item per target and framework; a target without suites can be missing
+            val items = Option(result.getItems).toList.flatMap(_.asScala).groupBy(_.getTarget)
+            val changes = testTargets.map { tid =>
+              val suites = for {
+                item <- items.getOrElse(tid, Nil)
+                framework <- Option(item.getFramework).toList
+                className <- Option(item.getClasses).toList.flatMap(_.asScala)
+              } yield BspTestSuite(className, framework)
+              // sorted, because the order differs between answers
+              val sorted = suites.distinct.sortBy(s => (s.className, s.framework))
+              Option(testSuitesByTarget.put(tid, sorted)).getOrElse(Nil) != sorted
+            }
+            if (changes.contains(true)) onRunnablesFetched()
+          }
+        }
+    }
+
+  private def onRunnablesFetched(): Unit = {
+    events.onRunnablesChanged()
+    // before that, not everything to save is known; the end of the handshake saves it
+    if (alive) writeTargetData()
   }
 
   /** The rest of the handshake can take minutes while the build server compiles all
-    * modules. Main classes of the open files need only their own modules. */
+    * modules. Main classes and test suites of the open files need only their own modules. */
   private[bsp] def onHandshakeSources(handshake: HandshakeSources): Unit = {
     capabilities = handshake.capabilities
     targetsById = BspConnection.targetsById(handshake.targets)
     sourceDirsByTarget = BspConnection.extractTargetSourceDirs(handshake.sources)
     handshakeServer = Some(handshake.buildServer)
-    requestEarlyMainClasses()
+    requestEarlyRunnables()
   }
 
-  /** Compiles the modules of the files opened so far, then asks for their main classes:
+  /** Compiles the modules of the files opened so far, then asks for their main classes and test suites:
     * deder answers from existing class files. Does not block the handshake, nor the
     * compile thread in case the build server dies. The compile after the handshake
     * still runs, to update the index. */
-  private def requestEarlyMainClasses(): Unit =
+  private def requestEarlyRunnables(): Unit =
     handshakeServer.foreach { server =>
-      val uris = earlyMainClassUris.asScala.toList.filter(earlyMainClassUris.remove)
+      val uris = earlyRunnableUris.asScala.toList.filter(earlyRunnableUris.remove)
       val targetIds = uris.flatMap(BspConnection.targetIdsForUri(_, sourceDirsByTarget)).distinct
       if (autoCompile && targetIds.nonEmpty) {
         server.buildTargetCompile(new CompileParams(targetIds.asJava))
           .orTimeout(spec.compileTimeoutSec, TimeUnit.SECONDS)
           .whenComplete { (result, error) =>
             if (error != null) logger.debug(s"Compile during the handshake failed: ${error.getMessage}")
-            else if (result.getStatusCode == StatusCode.OK) fetchMainClasses(server, targetIds)
+            else if (result.getStatusCode == StatusCode.OK) fetchRunnables(server, targetIds)
           }
       }
     }
@@ -365,7 +409,7 @@ class BspConnection (
       externallyCompiledTargets.addAll(targetIds.asJava)
       try compileExecutor.schedule((() => {
         if (request == externalCompiles.get()) {
-          refreshMainClasses(externallyCompiledTargets.asScala.toList.filter(externallyCompiledTargets.remove).filter(isUpToDate))
+          refreshRunnables(externallyCompiledTargets.asScala.toList.filter(externallyCompiledTargets.remove).filter(isUpToDate))
         }
       }): Runnable, 1, TimeUnit.SECONDS)
       catch { case _: RejectedExecutionException => () }
@@ -392,7 +436,33 @@ class BspConnection (
   /** Compile `target` and ask the build server how to launch `mainClass` from it.
     * Compiles even with autoCompile off: the user explicitly asked to run. Blocking.
     * Left is a message for the user. */
-  def resolveRun(target: BuildTargetIdentifier, mainClass: String): Either[String, RunCommand] = {
+  def resolveRun(target: BuildTargetIdentifier, mainClass: String): Either[String, RunCommand] =
+    resolve(target, mainClass, what = "apps", mainClass, Nil, _.getJvmRunEnvironmentProvider) { server =>
+      server.buildTargetJvmRunEnvironment(new JvmRunEnvironmentParams(List(target).asJava)).thenApply(_.getItems)
+    }
+
+  /** Same as [[resolveRun]], for a test suite reported by [[testSuitesFor]]. It is launched
+    * with its framework's own runner: `buildTarget/test` has no usable output in most build tools. */
+  def resolveTest(target: BuildTargetIdentifier, suite: String): Either[String, RunCommand] =
+    testSuitesByTarget.getOrDefault(target, Nil).filter(_.className == suite)
+      .flatMap(s => TestRunners.commandFor(s.framework, suite)).headOption match {
+      case None => Left(s"Cannot run $suite: ${spec.content.name} does not report it as a test suite anymore.")
+      case Some((runner, arguments)) =>
+        resolve(target, suite, what = "tests", runner, arguments, _.getJvmTestEnvironmentProvider) { server =>
+          server.buildTargetJvmTestEnvironment(new JvmTestEnvironmentParams(List(target).asJava)).thenApply(_.getItems)
+        }
+    }
+
+  /** @param name what the user wants to run
+    * @param what its kind, for messages */
+  private def resolve(
+      target: BuildTargetIdentifier,
+      name: String,
+      what: String,
+      mainClass: String,
+      arguments: List[String],
+      supported: BuildServerCapabilities => java.lang.Boolean
+  )(environments: JvmBuildServer => CompletableFuture[java.util.List[JvmEnvironmentItem]]): Either[String, RunCommand] = {
     val buildTool = spec.content.name
     try {
       poke()
@@ -402,32 +472,31 @@ class BspConnection (
       }
       buildServer match {
         case _ if !alive => Left(s"Not connected to $buildTool.")
-        case Some(server: JvmBuildServer) if java.lang.Boolean.TRUE == capabilities.getJvmRunEnvironmentProvider =>
+        case Some(server: JvmBuildServer) if java.lang.Boolean.TRUE == supported(capabilities) =>
           // on the compile thread, so it never overlaps a compile triggered by a save
           val compiled = compileExecutor.submit((() =>
             buildServer.get.buildTargetCompile(new CompileParams(List(target).asJava)).get(spec.compileTimeoutSec, TimeUnit.SECONDS)
           ): java.util.concurrent.Callable[CompileResult]).get()
-          if (compiled.getStatusCode != StatusCode.OK) Left(s"Cannot run $mainClass: compilation failed.")
+          if (compiled.getStatusCode != StatusCode.OK) Left(s"Cannot run $name: compilation failed.")
           else {
             onAfterCompile(List(target))
             events.onTargetsCompiled(spec, List(target))
-            val result = server.buildTargetJvmRunEnvironment(new JvmRunEnvironmentParams(List(target).asJava))
-              .get(spec.compileTimeoutSec, TimeUnit.SECONDS)
-            Option(result.getItems).toList.flatMap(_.asScala).find(_.getTarget == target)
-              .map(item => toRunCommand(item, mainClass))
-              .toRight(s"Cannot run $mainClass: $buildTool returned no run settings for it.")
+            val items = environments(server).get(spec.compileTimeoutSec, TimeUnit.SECONDS)
+            Option(items).toList.flatMap(_.asScala).find(_.getTarget == target)
+              .map(item => toRunCommand(item, mainClass, arguments))
+              .toRight(s"Cannot run $name: $buildTool returned no run settings for it.")
           }
-        case _ => Left(s"$buildTool does not support running apps from the editor.")
+        case _ => Left(s"$buildTool does not support running $what from the editor.")
       }
     } catch {
       case e: Exception =>
-        logger.warn(s"Failed to resolve how to run $mainClass", e)
+        logger.warn(s"Failed to resolve how to run $name", e)
         val cause = Iterator.iterate[Throwable](e)(_.getCause).takeWhile(_ != null).toList.last
-        Left(s"Cannot run $mainClass: ${Option(cause.getMessage).getOrElse(cause.getClass.getSimpleName)}")
+        Left(s"Cannot run $name: ${Option(cause.getMessage).getOrElse(cause.getClass.getSimpleName)}")
     }
   }
 
-  private def toRunCommand(item: JvmEnvironmentItem, mainClass: String): RunCommand = {
+  private def toRunCommand(item: JvmEnvironmentItem, mainClass: String, arguments: List[String]): RunCommand = {
     // without a JDK from the build, use the one running this server
     val javaHome = targetsById.get(item.getTarget).flatMap(BspConnection.javaHomeOf)
       .getOrElse(os.Path(System.getProperty("java.home")))
@@ -437,7 +506,8 @@ class BspConnection (
       classpath = Option(item.getClasspath).toList.flatMap(_.asScala).flatMap(BspConnection.toPath),
       jvmOptions = Option(item.getJvmOptions).toList.flatMap(_.asScala),
       workingDirectory = Option(item.getWorkingDirectory).flatMap(BspConnection.toPath).getOrElse(spec.workingDir),
-      environment = Option(item.getEnvironmentVariables).map(_.asScala.toMap).getOrElse(Map.empty)
+      environment = Option(item.getEnvironmentVariables).map(_.asScala.toMap).getOrElse(Map.empty),
+      arguments = arguments
     )
   }
 
@@ -563,7 +633,8 @@ class BspConnection (
             dependencySources = dependencySourcesByTarget.getOrElse(tid, Nil).map(_.toString),
             sourceDirs = sourceDirsByTarget.getOrElse(tid, Nil),
             displayName = displayNameOf(tid),
-            mainClasses = mainClassesByTarget.getOrDefault(tid, Nil)
+            mainClasses = mainClassesByTarget.getOrDefault(tid, Nil),
+            testSuites = testSuitesByTarget.getOrDefault(tid, Nil)
           )
         }
       val bspFileRel = try spec.path.relativeTo(spec.workspaceRoot).toString
@@ -880,6 +951,9 @@ object BspConnection {
     }
 
   /** False for Scala.js and Scala Native targets. */
+  private[bsp] def canTest(target: BuildTarget): Boolean =
+    Option(target.getCapabilities).exists(c => java.lang.Boolean.TRUE == c.getCanTest)
+
   private[bsp] def isJvmTarget(target: BuildTarget): Boolean =
     dataOf(target).flatMap(data => Option(data.get("platform"))).filter(_.isJsonPrimitive)
       .forall(_.getAsInt == ScalaPlatform.JVM.getValue)

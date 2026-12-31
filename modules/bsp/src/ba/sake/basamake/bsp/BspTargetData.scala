@@ -26,6 +26,9 @@ final case class BspTargetInfo(
     dependencySources: List[String] = Nil,  // absolute paths of source jars (from dependencySources)
     sourceDirs: List[String] = Nil,         // source dir URIs
     displayName: Option[String] = None,
-    mainClasses: List[String] = Nil         // as of the last compile
+    mainClasses: List[String] = Nil,        // as of the last compile
+    testSuites: List[BspTestSuite] = Nil    // as of the last compile
 ) derives JsonRW
+
+final case class BspTestSuite(className: String, framework: String) derives JsonRW
 

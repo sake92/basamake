@@ -38,12 +38,13 @@ final class LspTestClient private (
     timings.foreach { case (n, ms) => println(f"  $n%-24s $ms%5d ms") }
   }
 
-  def initialize(runCommands: Boolean = false, implementationLenses: Boolean = false, parentLenses: Boolean = false): Unit = {
+  def initialize(runCommands: Boolean = false, testCommands: Boolean = false, implementationLenses: Boolean = false, parentLenses: Boolean = false): Unit = {
     val params = new InitializeParams()
-    val codeLenses = runCommands || implementationLenses || parentLenses
+    val codeLenses = runCommands || testCommands || implementationLenses || parentLenses
     if (codeLenses) {
       val options = new com.google.gson.JsonObject()
       options.addProperty("runCommands", runCommands)
+      options.addProperty("testCommands", testCommands)
       options.addProperty("implementationLenses", implementationLenses)
       options.addProperty("parentLenses", parentLenses)
       params.setInitializationOptions(options)
@@ -171,16 +172,22 @@ final class LspTestClient private (
   }
 
   /** What the editor does on a click: resolve the lens' first target. Left = error shown to the user. */
-  def resolveRun(lens: CodeLens): Either[String, com.google.gson.JsonObject] = {
+  def resolveRun(lens: CodeLens): Either[String, com.google.gson.JsonObject] =
+    resolveLaunch(lens, "basamake.resolveRun", "mainClass")
+
+  def resolveTest(lens: CodeLens): Either[String, com.google.gson.JsonObject] =
+    resolveLaunch(lens, "basamake.resolveTest", "suite")
+
+  private def resolveLaunch(lens: CodeLens, command: String, classField: String): Either[String, com.google.gson.JsonObject] = {
     val lensArg = lens.getCommand.getArguments.get(0).asInstanceOf[com.google.gson.JsonObject]
     val arg = new com.google.gson.JsonObject()
     arg.add("uri", lensArg.get("uri"))
-    arg.add("mainClass", lensArg.get("mainClass"))
+    arg.add(classField, lensArg.get(classField))
     arg.add("target", lensArg.getAsJsonArray("targets").get(0).getAsJsonObject.get("id"))
     try {
       // lsp4j decodes an untyped result into maps and lists
       val result = proxy.getWorkspaceService
-        .executeCommand(new ExecuteCommandParams("basamake.resolveRun", java.util.List.of(arg)))
+        .executeCommand(new ExecuteCommandParams(command, java.util.List.of(arg)))
         .get(300, TimeUnit.SECONDS)
       Right(new com.google.gson.Gson().toJsonTree(result).getAsJsonObject)
     } catch {

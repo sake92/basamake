@@ -2,13 +2,13 @@ package ba.sake.basamake.lsp
 
 import com.google.gson.{JsonArray, JsonObject}
 import org.eclipse.lsp4j.*
-import ba.sake.basamake.bsp.{RunCommand, RunnableMain}
+import ba.sake.basamake.bsp.{RunCommand, RunnableClass}
 
 /** Wire format shared with the editor extension for running main classes:
   *   - code lens command `basamake.run`, implemented by the editor, with argument
   *     `{uri, mainClass, targets: [{id, name}]}`
   *   - server command `basamake.resolveRun` with argument `{uri, mainClass, target}`,
-  *     returns `{java, mainClass, classpath, jvmOptions, cwd, env}` */
+  *     returns `{java, mainClass, classpath, jvmOptions, cwd, env, arguments}` */
 private[lsp] object RunLenses {
 
   val RunCommandId = "basamake.run"
@@ -23,28 +23,32 @@ private[lsp] object RunLenses {
       .flatMap(w => Option(w.getCodeLens))
       .exists(l => java.lang.Boolean.TRUE == l.getRefreshSupport)
 
-  def lens(uri: String, range: Range, mainClass: String, mains: List[RunnableMain]): CodeLens = {
+  def lens(uri: String, range: Range, mainClass: String, mains: List[RunnableClass]): CodeLens =
+    launchLens("▶ Run", RunCommandId, "mainClass", uri, range, mainClass, mains)
+
+  /** @param classField argument field with the name of the class to launch */
+  def launchLens(title: String, commandId: String, classField: String, uri: String, range: Range, className: String, runnables: List[RunnableClass]): CodeLens = {
     val targets = new JsonArray()
-    mains.sortBy(_.targetName).foreach { main =>
+    runnables.sortBy(_.targetName).foreach { runnable =>
       val target = new JsonObject()
-      target.addProperty("id", main.target.getUri)
-      target.addProperty("name", main.targetName)
+      target.addProperty("id", runnable.target.getUri)
+      target.addProperty("name", runnable.targetName)
       targets.add(target)
     }
     val argument = new JsonObject()
     argument.addProperty("uri", uri)
-    argument.addProperty("mainClass", mainClass)
+    argument.addProperty(classField, className)
     argument.add("targets", targets)
-    new CodeLens(range, new Command("▶ Run", RunCommandId, java.util.List.of(argument)), null)
+    new CodeLens(range, new Command(title, commandId, java.util.List.of(argument)), null)
   }
 
-  /** (uri, target id, main class) */
-  def parseArguments(params: ExecuteCommandParams): Either[String, (String, String, String)] = {
+  /** (uri, target id, class to launch) */
+  def parseArguments(params: ExecuteCommandParams, classField: String = "mainClass"): Either[String, (String, String, String)] = {
     for {
       uri <- argument(params, "uri")
       target <- argument(params, "target")
-      mainClass <- argument(params, "mainClass")
-    } yield (uri, target, mainClass)
+      className <- argument(params, classField)
+    } yield (uri, target, className)
   }
 
   /** Field `name` of the command's only argument, an object. */
@@ -68,6 +72,7 @@ private[lsp] object RunLenses {
     res.add("jvmOptions", array(command.jvmOptions))
     res.addProperty("cwd", command.workingDirectory.toString)
     res.add("env", env)
+    res.add("arguments", array(command.arguments))
     res
   }
 }

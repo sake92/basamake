@@ -36,8 +36,8 @@ class BspManager (
   /** BSP compile tasks → window/workDoneProgress (spinner). Falls back to
     * logMessage when the client lacks the progress capability. */
   private val compileProgress = new CompileProgressReporter
-  /** Set when the client can run main classes; None = they are never requested. */
-  @volatile private var mainClassesListener: Option[() => Unit] = None
+  /** Set when the client can run main classes or tests; None = they are never requested. */
+  @volatile private var runnablesListener: Option[() => Unit] = None
   /** Called after new compiler output was read into the workspace index. */
   @volatile private var indexListener: () => Unit = () => ()
   private var knownBspFiles: Set[os.Path] = Set.empty
@@ -68,7 +68,7 @@ class BspManager (
     },
     onSemanticdbChanged = roots => {
       onAfterCompile(roots)
-      if (mainClassesListener.isDefined) connections.values().asScala.foreach(_.onExternalCompile(roots))
+      if (runnablesListener.isDefined) connections.values().asScala.foreach(_.onExternalCompile(roots))
     }
   )
 
@@ -92,10 +92,10 @@ class BspManager (
       lspClient: LanguageClient,
       warmDeps: List[(os.Path, List[os.Path])] = Nil,
       workDoneProgress: Boolean = false,
-      onMainClassesChanged: Option[() => Unit] = None,
+      onRunnablesChanged: Option[() => Unit] = None,
       onIndexUpdated: () => Unit = () => ()
   ): Unit = {
-    mainClassesListener = onMainClassesChanged
+    runnablesListener = onRunnablesChanged
     indexListener = onIndexUpdated
     client = Some(lspClient)
     compileProgress.setClient(lspClient)
@@ -411,26 +411,37 @@ class BspManager (
     router.route(uri).flatMap(id => Option(connections.get(id))).flatMap(_.scalaPresentationTargetFor(uri))
 
   override def onTargetsCompiled(spec: BspConnectionSpec, targetIds: List[BuildTargetIdentifier]): Unit =
-    if (mainClassesListener.isDefined) {
-      Option(connections.get(BspConnectionId(spec.path.toString))).foreach(_.refreshMainClasses(targetIds))
+    if (runnablesListener.isDefined) {
+      Option(connections.get(BspConnectionId(spec.path.toString))).foreach(_.refreshRunnables(targetIds))
     }
 
   override def onHandshakeSources(sources: HandshakeSources, connId: BspConnectionId): Unit =
-    if (mainClassesListener.isDefined) Option(connections.get(connId)).foreach(_.onHandshakeSources(sources))
+    if (runnablesListener.isDefined) Option(connections.get(connId)).foreach(_.onHandshakeSources(sources))
 
-  override def onMainClassesChanged(): Unit = mainClassesListener.foreach(_.apply())
+  override def onRunnablesChanged(): Unit = runnablesListener.foreach(_.apply())
 
   /** Main classes of the build targets owning `uri`, as of their last compile (possibly in an earlier session). */
-  def mainClassesFor(uri: String): List[RunnableMain] =
+  def mainClassesFor(uri: String): List[RunnableClass] =
     router.route(uri).flatMap(id => Option(connections.get(id))).toList.flatMap(_.mainClassesFor(uri))
 
-  def hasMainClasses: Boolean = connections.values().asScala.exists(_.hasMainClasses)
+  /** Same as [[mainClassesFor]], for the suites of supported test frameworks. */
+  def testSuitesFor(uri: String): List[RunnableClass] =
+    router.route(uri).flatMap(id => Option(connections.get(id))).toList.flatMap(_.testSuitesFor(uri))
+
+  def hasRunnables: Boolean = connections.values().asScala.exists(_.hasRunnables)
 
   /** See [[BspConnection.resolveRun]]; `uri` is the file declaring the main class. */
   def resolveRun(uri: String, targetId: String, mainClass: String): Either[String, RunCommand] =
     router.route(uri).flatMap(id => Option(connections.get(id))) match {
       case Some(conn) => conn.resolveRun(new BuildTargetIdentifier(targetId), mainClass)
       case None => Left(s"Cannot run $mainClass: no build server for this file.")
+    }
+
+  /** See [[BspConnection.resolveTest]]; `uri` is the file declaring the suite. */
+  def resolveTest(uri: String, targetId: String, suite: String): Either[String, RunCommand] =
+    router.route(uri).flatMap(id => Option(connections.get(id))) match {
+      case Some(conn) => conn.resolveTest(new BuildTargetIdentifier(targetId), suite)
+      case None => Left(s"Cannot run $suite: no build server for this file.")
     }
 
   /** Candidates for a dep/JDK source file (`~/.cache/basamake/deps/<fp>/src/...`):
@@ -491,7 +502,7 @@ class BspManager (
   override def onConnectionSucceeded(spec: BspConnectionSpec, targetCount: Int): Unit = {
     refreshSemanticdbWatches()
     // output compiled before this connection existed produces no further change events
-    if (mainClassesListener.isDefined) {
+    if (runnablesListener.isDefined) {
       Option(connections.get(BspConnectionId(spec.path.toString))).foreach(conn => conn.onExternalCompile(conn.semanticdbRoots))
     }
     logToClient(org.eclipse.lsp4j.MessageType.Info,

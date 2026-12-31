@@ -13,6 +13,12 @@ class BspRunTest extends FunSuite {
   private val jvm = new BuildTargetIdentifier("//jvm")
   private val js = new BuildTargetIdentifier("//js")
 
+  private def testItem(target: BuildTargetIdentifier, framework: String, suite: String): ScalaTestClassesItem = {
+    val item = new ScalaTestClassesItem(target, java.util.List.of(suite))
+    item.setFramework(framework)
+    item
+  }
+
   private class RunServer extends MockBuildServer with ScalaBuildServer with JvmBuildServer {
     val compiles = new AtomicInteger()
     val mainRequests = new java.util.concurrent.CopyOnWriteArrayList[List[BuildTargetIdentifier]]()
@@ -28,8 +34,18 @@ class BspRunTest extends FunSuite {
       CompletableFuture.completedFuture(new ScalaMainClassesResult(
         p.getTargets.asScala.map(t => new ScalaMainClassesItem(t, mains)).asJava))
     }
-    override def buildTargetScalaTestClasses(p: ScalaTestClassesParams) = new CompletableFuture()
-    override def buildTargetJvmTestEnvironment(p: JvmTestEnvironmentParams) = new CompletableFuture()
+    val testRequests = new java.util.concurrent.CopyOnWriteArrayList[List[BuildTargetIdentifier]]()
+    @volatile var testSuites = List("munit" -> "a.MunitSuite", "ScalaTest" -> "a.ScalaTestSuite", "utest" -> "a.UtestSuite")
+    override def buildTargetScalaTestClasses(p: ScalaTestClassesParams) = {
+      testRequests.add(p.getTargets.asScala.toList)
+      CompletableFuture.completedFuture(new ScalaTestClassesResult((for {
+        t <- p.getTargets.asScala.toList
+        (framework, suite) <- testSuites
+      } yield testItem(t, framework, suite)).asJava))
+    }
+    override def buildTargetJvmTestEnvironment(p: JvmTestEnvironmentParams) =
+      CompletableFuture.completedFuture(new JvmTestEnvironmentResult(p.getTargets.asScala.map(t =>
+        new JvmEnvironmentItem(t, java.util.List.of("file:///libs/test.jar"), java.util.List.of("-Dtest=1"), "file:///work/test/", java.util.Map.of())).asJava))
     override def buildTargetJvmCompileClasspath(p: JvmCompileClasspathParams) = new CompletableFuture()
     override def buildTargetJvmRunEnvironment(p: JvmRunEnvironmentParams) =
       CompletableFuture.completedFuture(new JvmRunEnvironmentResult(p.getTargets.asScala.map(t =>
@@ -37,14 +53,18 @@ class BspRunTest extends FunSuite {
         new JvmEnvironmentItem(t, java.util.List.of("file:///libs/a.jar"), java.util.List.of("-Xmx1g"), "/work", java.util.Map.of("K", "V"))).asJava))
   }
 
-  private def withConnection(autoCompile: Boolean, runEnvironment: Boolean = true, handshake: (() => BspConnection, HandshakeSources) => Unit = (_, _) => (), sessions: Int = 1)(test: (BspConnection, RunServer, os.Path) => Unit): Unit = {
+  private def withConnection(autoCompile: Boolean, runEnvironment: Boolean = true, handshake: (() => BspConnection, HandshakeSources) => Unit = (_, _) => (), sessions: Int = 1, canTest: Boolean = false)(test: (BspConnection, RunServer, os.Path) => Unit): Unit = {
     val root = os.temp.dir(prefix = "bsp-run-")
     val server = new RunServer
     val capabilities = new BuildServerCapabilities()
     capabilities.setRunProvider(new RunProvider(java.util.List.of("scala")))
     capabilities.setJvmRunEnvironmentProvider(runEnvironment)
+    capabilities.setTestProvider(new TestProvider(java.util.List.of("scala")))
+    capabilities.setJvmTestEnvironmentProvider(runEnvironment)
+    val targetCapabilities = new BuildTargetCapabilities()
+    targetCapabilities.setCanTest(canTest)
     def target(id: BuildTargetIdentifier, platform: Int) = {
-      val res = new BuildTarget(id, java.util.List.of(), java.util.List.of("scala"), java.util.List.of(), new BuildTargetCapabilities())
+      val res = new BuildTarget(id, java.util.List.of(), java.util.List.of("scala"), java.util.List.of(), targetCapabilities)
       res.setDisplayName(id.getUri.stripPrefix("//"))
       res.setDataKind("scala")
       res.setData(JsonParser.parseString(s"""{"scalaVersion": "3.7.4", "platform": $platform}"""))
@@ -76,7 +96,7 @@ class BspRunTest extends FunSuite {
         new BspEvents {
           def onDiagnostics(p: PublishDiagnosticsParams, id: BspConnectionId): Unit = ()
           override def onTargetsCompiled(spec: BspConnectionSpec, targetIds: List[BuildTargetIdentifier]): Unit =
-            conn.refreshMainClasses(targetIds)
+            conn.refreshRunnables(targetIds)
         },
         debounceMs = 10
       )
@@ -103,9 +123,11 @@ class BspRunTest extends FunSuite {
   }
 
   /** They are saved for the next session a bit after they are known in this one. */
-  private def awaitMainClassSaved(root: os.Path): Unit = {
+  private def awaitMainClassSaved(root: os.Path): Unit = awaitSaved(root, "a.Main")
+
+  private def awaitSaved(root: os.Path, className: String): Unit = {
     val saved = root / ".basamake" / "bsp"
-    awaitCondition(os.exists(saved) && os.walk(saved).filter(_.last == "data.json").exists(os.read(_).contains("a.Main")))
+    awaitCondition(os.exists(saved) && os.walk(saved).filter(_.last == "data.json").exists(os.read(_).contains(className)))
   }
 
   test("main classes come from the build after a compile, for JVM targets only") {
@@ -114,8 +136,8 @@ class BspRunTest extends FunSuite {
       conn.poke()
       assertEquals(conn.mainClassesFor(uri), Nil)
       conn.requestCompile(uri)
-      awaitCondition(server.compiles.get() == 2 && conn.hasMainClasses)
-      assertEquals(conn.mainClassesFor(uri), List(RunnableMain(jvm, "jvm", "a.Main")))
+      awaitCondition(server.compiles.get() == 2 && conn.hasRunnables)
+      assertEquals(conn.mainClassesFor(uri), List(RunnableClass(jvm, "jvm", "a.Main")))
       assertEquals(server.mainRequests.asScala.toList, List(List(jvm)))
     }
   }
@@ -129,8 +151,8 @@ class BspRunTest extends FunSuite {
       val uri = (root / "Main.scala").toNIO.toUri.toString
       Thread.ofVirtual().start(() => conn.requestCompile(uri))
       try {
-        awaitCondition(conn.hasMainClasses)
-        assertEquals(conn.mainClassesFor(uri), List(RunnableMain(jvm, "jvm", "a.Main")))
+        awaitCondition(conn.hasRunnables)
+        assertEquals(conn.mainClassesFor(uri), List(RunnableClass(jvm, "jvm", "a.Main")))
         assertEquals(server.compiles.get(), 1)
         // a click on the lens waits for the connection
         val run = CompletableFuture.supplyAsync(() => conn.resolveRun(jvm, "a.Main"))
@@ -173,7 +195,7 @@ class BspRunTest extends FunSuite {
         conn.requestCompile(uri)
         awaitMainClassSaved(root)
       } else {
-        assertEquals(conn.mainClassesFor(uri), List(RunnableMain(jvm, "jvm", "a.Main")))
+        assertEquals(conn.mainClassesFor(uri), List(RunnableClass(jvm, "jvm", "a.Main")))
         assertEquals(server.mainRequests.size, 1)
       }
     }
@@ -200,7 +222,7 @@ class BspRunTest extends FunSuite {
       os.mtime.set(output, os.mtime(root / "Main.scala") + 5000)
       conn.onExternalCompile(roots)
       conn.onExternalCompile(roots)
-      awaitCondition(conn.hasMainClasses)
+      awaitCondition(conn.hasRunnables)
       assertEquals(server.mainRequests.size, 1, "a burst of output changes is one request")
       assertEquals(server.compiles.get(), 0)
     }
@@ -226,6 +248,58 @@ class BspRunTest extends FunSuite {
     withConnection(autoCompile = true, runEnvironment = false) { (conn, server, _) =>
       assertEquals(conn.resolveRun(jvm, "a.Main"), Left("fake does not support running apps from the editor."))
       assertEquals(server.compiles.get(), 0)
+    }
+  }
+
+  test("suites of supported test frameworks: found after a compile, gone when the build stops reporting them") {
+    withConnection(autoCompile = true, canTest = true) { (conn, server, root) =>
+      val uri = (root / "Suite.scala").toNIO.toUri.toString
+      conn.requestCompile(uri)
+      awaitCondition(conn.testSuitesFor(uri).nonEmpty)
+      assertEquals(conn.testSuitesFor(uri), List("a.MunitSuite", "a.ScalaTestSuite").map(RunnableClass(jvm, "jvm", _)))
+      assertEquals(server.testRequests.asScala.toList.distinct, List(List(jvm)))
+      server.testSuites = Nil // no item at all for the target
+      conn.requestCompile(uri)
+      awaitCondition(conn.testSuitesFor(uri).isEmpty)
+    }
+  }
+
+  test("targets that cannot be tested are not asked for suites") {
+    withConnection(autoCompile = true) { (conn, server, root) =>
+      conn.requestCompile((root / "Main.scala").toNIO.toUri.toString)
+      awaitCondition(conn.hasRunnables)
+      assertEquals(server.testRequests.size, 0)
+    }
+  }
+
+  test("test suites are known in the next session without connecting") {
+    var session = 0
+    withConnection(autoCompile = true, sessions = 2, canTest = true) { (conn, _, root) =>
+      session += 1
+      val uri = (root / "Suite.scala").toNIO.toUri.toString
+      if (session == 1) {
+        conn.requestCompile(uri)
+        awaitSaved(root, "a.MunitSuite")
+      } else assertEquals(conn.testSuitesFor(uri).map(_.className), List("a.MunitSuite", "a.ScalaTestSuite"))
+    }
+  }
+
+  test("resolveTest uses the framework's runner and the build's test settings") {
+    withConnection(autoCompile = true, canTest = true) { (conn, server, root) =>
+      val uri = (root / "Suite.scala").toNIO.toUri.toString
+      conn.requestCompile(uri)
+      awaitCondition(conn.testSuitesFor(uri).nonEmpty)
+      val munit = conn.resolveTest(jvm, "a.MunitSuite").fold(fail(_), identity)
+      assertEquals((munit.mainClass, munit.arguments), ("org.junit.runner.JUnitCore", List("a.MunitSuite")))
+      assertEquals(munit.classpath, List(os.Path("/libs/test.jar")))
+      assertEquals(munit.jvmOptions, List("-Dtest=1"))
+      assertEquals(munit.workingDirectory, os.Path("/work/test"))
+      val scalaTest = conn.resolveTest(jvm, "a.ScalaTestSuite").fold(fail(_), identity)
+      assertEquals((scalaTest.mainClass, scalaTest.arguments), ("org.scalatest.tools.Runner", List("-oD", "-s", "a.ScalaTestSuite")))
+
+      assertEquals(conn.resolveTest(jvm, "a.Gone"), Left("Cannot run a.Gone: fake does not report it as a test suite anymore."))
+      server.compileStatus = StatusCode.ERROR
+      assertEquals(conn.resolveTest(jvm, "a.MunitSuite"), Left("Cannot run a.MunitSuite: compilation failed."))
     }
   }
 }

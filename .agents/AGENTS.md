@@ -94,6 +94,12 @@ There is no type inference in source-parse mode. A member selection resolves whe
 - `WorkspaceIndex.mainClassDefinition` only maps a reported class name to its line
 - `basamake.resolveRun` compiles the target (on the connection's compile thread, also with `autoCompile=false`), then asks `jvmRunEnvironment`. The editor starts the process itself, so it owns the terminal, stdin and Ctrl+C
 
+## Running test suites
+
+- Opt-in with `{"testCommands": true}`. Wire format: `TestLenses.scala`. Everything else is shared with main classes: when they are requested, `data.json`, the line lookup, and `BspConnection.resolve`
+- Suites come from BSP `scalaTestClasses` (only targets with `canTest`), launch settings from `jvmTestEnvironment`. `TestRunners` maps the framework name to the runner on the test classpath; suites of other frameworks are saved but get no lens
+- `buildTarget/test` is not used: deder reports no test output, sbt only a total for munit, Mill 1.4.2 answered with an internal error. Scala CLI 1.19.0 leaves `jvmOptions` empty in both environments
+
 ## Implementation and parent lenses
 
 - Opt-in with initializationOptions `{"implementationLenses": true}`, independent of `runCommands`. Wire format: `ImplementationLenses.scala`

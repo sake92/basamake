@@ -785,7 +785,7 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     symbolTable.get(target).orElse(depsTable.flatMap(_.get(target, depCandidates)))
   }
 
-  /** Where `path` declares the main class `className` (a JVM name): an object, a
+  /** Where `path` declares the main class or test suite `className` (a JVM name): an object, a
     * class, or a `@main` method, whose class is named after the method and lives
     * directly in the package. None when another file declares it. */
   def mainClassDefinition(path: os.Path, className: String): Option[SymbolDefinition] = {

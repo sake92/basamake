@@ -34,8 +34,8 @@ trait BspEvents {
   // A compile of `targetIds` succeeded: their class files are up to date.
   def onTargetsCompiled(spec: BspConnectionSpec, targetIds: List[BuildTargetIdentifier]): Unit = ()
 
-  // The main classes known for some target changed.
-  def onMainClassesChanged(): Unit = ()
+  // The main classes or test suites known for some target changed.
+  def onRunnablesChanged(): Unit = ()
 
   // After-handshake dependency-source hook — receiver registers the targets
   // (cached jars only, nothing indexed eagerly).
