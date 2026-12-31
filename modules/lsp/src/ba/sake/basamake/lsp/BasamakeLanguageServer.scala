@@ -100,6 +100,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     capabilities.setDefinitionProvider(true)
     capabilities.setImplementationProvider(true)
     capabilities.setReferencesProvider(true)
+    capabilities.setDocumentHighlightProvider(true)
     capabilities.setHoverProvider(true)
     capabilities.setDocumentSymbolProvider(true)
     capabilities.setWorkspaceSymbolProvider(true)
@@ -451,6 +452,30 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       logger.debug(s"references at $line:$char (includeDecl=$includeDecl) → ${locs.size()} location(s): ${locs.asScala.map(_.getUri).mkString(", ")}")
       locs
     }, navigationExecutor)
+
+  /** Sent on every cursor move, so unlike the other requests it doesn't wake up the build server. */
+  override def documentHighlight(params: DocumentHighlightParams): CompletableFuture[java.util.List[? <: DocumentHighlight]] =
+    CompletableFuture.supplyAsync(() => {
+      val highlights = for {
+        (path, line, char) <- diskPosition(params.getTextDocument.getUri, params.getPosition).toVector
+        unsaved = unsavedPositions(path)
+        usage <- workspaceIndex.usagesInFile(path, line, char)
+        range <- editorRange(usage.range, unsaved)
+      } yield new DocumentHighlight(range, if (usage.isDefinition) DocumentHighlightKind.Write else DocumentHighlightKind.Read)
+      highlights.asJava
+    }, navigationExecutor)
+
+  /** None when an unsaved edit touched the range. */
+  private def editorRange(range: scala.meta.internal.semanticdb.Range, unsaved: Option[BufferPositions]): Option[Range] = {
+    def position(line: Int, char: Int) = unsaved.fold(Option((line, char)))(_.toBuffer(line, char)).map((l, c) => new Position(l, c))
+    for {
+      start <- position(range.startLine, range.startCharacter)
+      end <- position(range.endLine, range.endCharacter)
+      // text typed inside the name moves only its end
+      if end.getLine - start.getLine == range.endLine - range.startLine
+      if range.startLine != range.endLine || end.getCharacter - start.getCharacter == range.endCharacter - range.startCharacter
+    } yield new Range(start, end)
+  }
 
   override def hover(params: HoverParams): CompletableFuture[Hover] =
     CompletableFuture.supplyAsync(() => {

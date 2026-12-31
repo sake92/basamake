@@ -10,6 +10,9 @@ import ba.sake.basamake.index.*
 import ba.sake.basamake.index.scalasrc.{ScalaDefinitionsExtractor, ScalaReferencesResolver}
 import ba.sake.basamake.index.javasrc.{JavaDefinitionsExtractor, JavaReferencesResolver}
 
+/** A mention of a symbol in the file that was asked about. */
+case class UsageInFile(range: Range, isDefinition: Boolean)
+
 class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable: Option[IndexedSymbolTable] = None, ignorePatterns: Vector[String] = Vector.empty, progressListener: IndexingProgressListener = IndexingProgressListener.noop, debugSymbolTableDump: Boolean = false, slowFallbackThresholdMs: Option[Long] = None) extends StrictLogging {
 
   // One map for ALL workspace sources (keyed by path): the keySet IS the live
@@ -692,6 +695,44 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     }
   }
 
+  /** Where `path` mentions the symbol under the cursor by the same name, definitions included.
+    * The name matters because a class shares its position with members such as `copy`. */
+  def usagesInFile(path: os.Path, line: Int, char: Int): Vector[UsageInFile] = {
+    awaitBufferReady(path)
+    withPathLock(path) {
+      val wanted = findSymbolsAt(path, line, char).flatMap(sameNameSymbols).toSet
+      val data = sourceState.sources.get(path)
+      if (wanted.isEmpty || data == null) Vector.empty
+      else {
+        val definitions = (data.locals ++ symbolTable.byPath(path)).filter(d => wanted(d.symbol)).map(_.range).distinct
+        val references = data.occurrences.filter(o => wanted(o.symbol)).map(_.range).distinct
+        val usages = (definitions.map(UsageInFile(_, isDefinition = true)) ++
+          references.filterNot(definitions.contains).map(UsageInFile(_, isDefinition = false)))
+          .filter(u => rangeLength(u.range) > 0) // synthetic
+        val lines = withSourceStream(path)(is => new String(is.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8))
+          .getOrElse("").split("\n", -1)
+        def nameAt(r: Range): Option[String] =
+          Option.when(r.startLine == r.endLine && r.startLine < lines.length)(lines(r.startLine).slice(r.startCharacter, r.endCharacter))
+        val name = usages.filter(u => isInsideRange(line, char, u.range)).minByOption(u => rangeLength(u.range)).flatMap(u => nameAt(u.range))
+        usages.filter(u => name.isDefined && nameAt(u.range) == name).sortBy(u => startOf(u.range))
+      }
+    }
+  }
+
+  /** `symbol` and those declared by the same name in the source: a class with its
+    * constructor and generated companion, a case class field with its parameters,
+    * a `var` with its setter. */
+  private def sameNameSymbols(symbol: String): Vector[String] =
+    if (SymbolUtils.isLocalSymbol(symbol)) Vector(symbol)
+    else symbolTable.get(symbol).orElse(WorkspaceIndex.sourceOfGenerated(symbol).flatMap(symbolTable.get)) match {
+      case Some(definition) if rangeLength(definition.range) > 0 =>
+        symbol +: symbolTable.byPath(definition.path).toVector
+          .filter(_.range == definition.range)
+          // an explicit companion is a definition of its own
+          .flatMap(d => d.symbol +: WorkspaceIndex.generatedFrom(d.symbol).filter(symbolTable.get(_).isEmpty))
+      case _ => Vector(symbol)
+    }
+
   private def matchingReferences(path: os.Path, occs: Vector[ReferenceOccurrence], wanted: Set[String]): Vector[SymbolDefinition] =
     occs.filter(o => wanted.contains(o.symbol)).map { o =>
       SymbolDefinition(o.symbol, o.symbol, SymbolUtils.isTypeSymbol(o.symbol), o.range, path)
@@ -966,6 +1007,29 @@ object WorkspaceIndex {
         loaded
       }
     }
+  }
+
+  // Symbols of members the compiler generates. SemanticDB has references to them, but no definitions.
+  private val GeneratedCompanion = """(.+)\.(?:apply\(\)\.)?""".r
+  private val GeneratedParameter = """(.+)(?:#copy|\.apply)\(\)\.\((.+)\)""".r
+  private val Setter = """(.+[#./])`(.+)_=`\(\)\.""".r
+  private val Field = """(.+)#([^#.()\[\]]+)\.""".r
+  private val Getter = """(.+[#./])([^#./()\[\]]+)\(\)\.""".r
+
+  /** What is written in the source for a generated member; the inverse of [[generatedFrom]]. */
+  private def sourceOfGenerated(symbol: String): Option[String] = symbol match {
+    case Setter(owner, name)           => Some(SymbolUtils.methodSymbol(owner, name, 0))
+    case GeneratedParameter(cls, name) => Some(s"$cls#$name.")
+    case GeneratedCompanion(cls)       => Some(s"$cls#")
+    case _                             => None
+  }
+
+  /** Members the compiler may generate for a class, case class field or `var`. */
+  private def generatedFrom(symbol: String): Vector[String] = symbol match {
+    case s if SymbolUtils.isTypeSymbol(s) => Vector(s.stripSuffix("#") + ".", s.stripSuffix("#") + ".apply().")
+    case Field(cls, name)                 => Vector(s"$cls#copy().($name)", s"$cls.apply().($name)")
+    case Getter(owner, name)              => Vector(SymbolUtils.methodSymbol(owner, name.stripPrefix("`").stripSuffix("`") + "_=", 0))
+    case _                                => Vector.empty
   }
 
   /** The identifier a reference to `symbol` is written with: the class for

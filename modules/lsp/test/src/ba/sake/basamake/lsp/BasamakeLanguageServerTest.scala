@@ -350,4 +350,33 @@ class BasamakeLanguageServerTest extends FunSuite {
       assertEquals(found.head.getLocation.getLeft, new Location(uri, new Range(new Position(3, 6), new Position(3, 10))))
     } finally os.remove.all(root)
   }
+
+  test("highlights follow unsaved edits and skip edited names") {
+    val root = os.temp.dir(prefix = "lsp-highlight")
+    try {
+      val file = root / "A.scala"
+      val saved = "object A {\n  def foo = 1\n  val x = foo\n  val y = foo\n}\n"
+      os.write(file, saved)
+      val server = new BasamakeLanguageServer(root)
+      server.connect(new TestLanguageClient)
+      val capabilities = server.initialize(new InitializeParams()).get(10, TimeUnit.SECONDS).getCapabilities
+      assert(capabilities.getDocumentHighlightProvider.getLeft.booleanValue())
+      assert(eventually(server.isWorkspaceIndexingDone), "workspace index should finish")
+
+      val uri = file.toNIO.toUri.toString
+      server.didOpen(new DidOpenTextDocumentParams(new TextDocumentItem(uri, "scala", 1, saved)))
+      def change(text: String) = server.didChange(new DidChangeTextDocumentParams(
+        new VersionedTextDocumentIdentifier(uri, 2), java.util.List.of(new TextDocumentContentChangeEvent(text))))
+      def highlightsAt(line: Int, char: Int) = server.documentHighlight(
+        new DocumentHighlightParams(new TextDocumentIdentifier(uri), new Position(line, char))).get(10, TimeUnit.SECONDS).asScala.toList
+        .map(h => (h.getRange.getStart.getLine, h.getRange.getStart.getCharacter, h.getRange.getEnd.getCharacter, h.getKind))
+
+      val (definition, first, second) = ((2, 6, 9, DocumentHighlightKind.Write), (3, 10, 13, DocumentHighlightKind.Read), (4, 10, 13, DocumentHighlightKind.Read))
+      change("// new line\n" + saved)
+      assertEquals(highlightsAt(3, 11), List(definition, first, second))
+      assertEquals(highlightsAt(0, 4), Nil)
+      change("// new line\n" + saved.replace("y = foo", "y = fooBar"))
+      assertEquals(highlightsAt(3, 11), List(definition, first))
+    } finally os.remove.all(root)
+  }
 }

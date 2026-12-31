@@ -13,6 +13,9 @@ This page explains how they are resolved.
 In VS Code, `Ctrl+click` (`Cmd+click` on macOS) on a name goes to its definition. On the
 definition itself, it shows the references instead, or jumps to the only one.
 
+With the cursor on a name, all its usages in the file are highlighted. Unlike a text search,
+this skips other things that only have the same name. Edited code catches up when you save.
+
 ## Workspace index
 
 When a workspace is opened, Basamake builds an index of all definitions and references:

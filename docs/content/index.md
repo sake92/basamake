@@ -34,7 +34,7 @@ navigate, understand, and edit Scala code — fast and stable.
 ## Features
 
 - go to definition, including into dependency jars and JDK sources
-- find references
+- find references, and highlight the usages of the name under the cursor
 - go to implementations, with their number shown above traits, classes and members in VS Code
 - go to the overridden member from a method that overrides it, in VS Code
 - file outline, and search of classes and members across the workspace
