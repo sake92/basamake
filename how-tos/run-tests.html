@@ -58,15 +58,16 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
    <h1 id="run-tests-from-the-editor">Run tests from the editor<a href="#run-tests-from-the-editor" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h1>
    <p>In VS Code, Basamake shows <strong>▶ Test</strong> above every test suite. Click it to save your files, compile, and run the whole suite in a terminal.</p>
    <p>These test frameworks are supported: munit, ScalaTest, utest, ZIO Test, weaver, specs2, ScalaCheck and JUnit 4 (with <code>junit-interface</code>).</p>
+   <p>For munit, JUnit and ScalaTest suites with <code>test("...")</code>, every test has its own <strong>▶ Test</strong> button too. It is missing for tests whose name is computed, such as <code>test(s"case $i")</code>, and for tests inherited from another class.</p>
    <p>If the same file belongs to several JVM build targets, Basamake asks which one to use.</p>
    <h2 id="when-the-button-does-not-show-up">When the button does not show up<a href="#when-the-button-does-not-show-up" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>The build tool decides what is a test suite, so the button appears after the file's module has compiled successfully once, just like <a href="https://sake92.github.io/basamake/how-tos/run-an-app.html#when-the-button-does-not-show-up">the one for running an app</a>.</p>
    <p>If your build tool needs the test framework to be configured, for example with <code>testFrameworks</code> in sbt, do that first.</p>
    <h2 id="what-it-uses">What it uses<a href="#what-it-uses" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>The classpath, JVM options, environment variables, working directory and JDK all come from the build tool. It must support the BSP <code>buildTarget/scalaTestClasses</code> and <code>buildTarget/jvmTestEnvironment</code> requests; deder, sbt, Mill and Scala CLI do.</p>
-   <p>Only the suite itself runs. Settings that exist only inside the build tool, such as <code>Test / testOptions</code> in sbt, are not applied.</p>
+   <p>Only the suite or test itself runs. Settings that exist only inside the build tool, such as <code>Test / testOptions</code> in sbt, are not applied.</p>
    <p>Scala CLI does not report JVM options, so <code>//&gt; using javaOpt</code> and <code>test.javaOpt</code> have no effect here.</p>
-   <p>The tests must run on Java 11 or newer. Running a single test and debugging are not supported yet.</p>
+   <p>The tests must run on Java 11 or newer. Debugging is not supported yet.</p>
   </main>
   <footer class="pico container">Basamake Documentation | Basamake LSP Documentation</footer>
  </body>
