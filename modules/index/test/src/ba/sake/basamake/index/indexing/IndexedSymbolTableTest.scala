@@ -97,20 +97,19 @@ class IndexedSymbolTableTest extends FunSuite, TestCacheRoot {
     val fps = jars.map(Fingerprint.fromJarPath)
     fps.foreach(cleanCache)
 
-    val deps = new IndexedSymbolTable(cacheRoot = testCacheRoot)
+    // progress is reported by the running indexes themselves, so none can be missed
+    val peak = new java.util.concurrent.atomic.AtomicInteger(0)
+    lazy val deps: IndexedSymbolTable = new IndexedSymbolTable(
+      (_, _, _, _) => peak.accumulateAndGet(deps.activeIndexCount.get(), math.max(_, _)),
+      cacheRoot = testCacheRoot
+    )
     deps.maxConcurrentIndexes = 1
     deps.registerTarget(jars)
     jars.zipWithIndex.foreach { case (jar, i) => deps.get(s"com/cap$i/Foo0#", List(jar)) }
 
-    // wait until all 3 finish, tracking the peak concurrent index count
-    var peak = 0
-    val deadline = System.currentTimeMillis() + 30000
-    while (fps.exists(f => !os.isDir(cacheDir(f) / "index.lmdb")) && System.currentTimeMillis() < deadline) {
-      peak = math.max(peak, deps.activeIndexCount.get())
-      Thread.sleep(20)
-    }
+    assert(eventually(deps.backgroundIndexCompletions.get() == 3), "all 3 indexes must finish")
     assert(fps.forall(f => os.isDir(cacheDir(f) / "index.lmdb")), "all 3 jars must be indexed")
-    assertEquals(peak, 1, s"cap=1 must serialize indexes; peak concurrency was $peak")
+    assertEquals(peak.get(), 1, "cap=1 must serialize indexes")
   }
 
   test("a failed background index is retried by a later lookup") {
