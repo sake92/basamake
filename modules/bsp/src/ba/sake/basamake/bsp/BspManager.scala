@@ -422,15 +422,23 @@ class BspManager (
     }
   }
 
-  /** Exact live compiler inputs for the build target owning `uri`. */
   /** Starts or restarts the build server of a [[BuildServerStatus.bspFile]]. */
   def restartBuildServer(bspFile: String): Either[String, Unit] =
-    connections.values().asScala.find(conn => relativeBspPath(conn.spec.path) == bspFile) match {
-      case None => Left(s"No enabled build server for $bspFile")
-      case Some(conn) =>
-        try Right(conn.restart())
-        catch { case e: Exception => Left(s"Failed to start ${conn.spec.content.name}: ${e.getMessage}") }
+    enabledConnection(bspFile).flatMap { conn =>
+      try Right(conn.restart())
+      catch { case e: Exception => Left(s"Failed to start ${conn.spec.content.name}: ${e.getMessage}") }
     }
+
+  /** Stops the build server until [[restartBuildServer]], or until the workspace is opened again. */
+  def stopBuildServer(bspFile: String): Either[String, Unit] =
+    enabledConnection(bspFile).map { conn =>
+      conn.stop()
+      forgetDiagnosticsAndProgress(BspConnectionId(conn.spec.path.toString))
+    }
+
+  private def enabledConnection(bspFile: String): Either[String, BspConnection] =
+    connections.values().asScala.find(conn => relativeBspPath(conn.spec.path) == bspFile)
+      .toRight(s"No enabled build server for $bspFile")
 
   /** All BSP configurations of the workspace. Starts nothing. */
   def buildServerStatuses: List[BuildServerStatus] = {
@@ -445,6 +453,7 @@ class BspManager (
     }
   }
 
+  /** Exact live compiler inputs for the build target owning `uri`. */
   def scalaPresentationTargetFor(uri: String): Option[ScalaPresentationTarget] =
     router.route(uri).flatMap(id => Option(connections.get(id))).flatMap(_.scalaPresentationTargetFor(uri))
 
@@ -651,30 +660,35 @@ class BspManager (
       importCompileUris.remove(conn)
       importOffered.remove(conn)
       Option(pendingImports.remove(conn)).foreach(_.cancel(true))
-      // Clear ONLY the URIs this connection published diagnostics for. Other
-      // connections' diagnostics (same or different URIs) stay untouched.
-      stateLock.lock()
-      val ownedUris =
-        try {
-          val uris = diagnosticsOwners.collect { case (uri, owner) if owner == connId => uri }.toList
-          uris.foreach { uri =>
-            diagnosticsOwners.remove(uri)
-            diagnostics.remove(uri)
-          }
-          uris
-        } finally {
-          stateLock.unlock()
-        }
-      ownedUris.foreach { uri =>
-        client.foreach(_.publishDiagnostics(new LspPublishDiagnosticsParams(uri, java.util.Collections.emptyList())))
-      }
-      // a killed server never sends taskFinish — end its progress tokens now
-      compileProgress.endAll(connId)
+      forgetDiagnosticsAndProgress(connId)
       val bspDir = conn.spec.path.toNIO.getParent
       router.unregisterBspRoot(bspDir, connId)
       conn.shutdown()
       refreshSemanticdbWatches()
     }
+  }
+
+  /** For a build server that is gone, and will not update them. */
+  private def forgetDiagnosticsAndProgress(connId: BspConnectionId): Unit = {
+    // Clear ONLY the URIs this connection published diagnostics for. Other
+    // connections' diagnostics (same or different URIs) stay untouched.
+    stateLock.lock()
+    val ownedUris =
+      try {
+        val uris = diagnosticsOwners.collect { case (uri, owner) if owner == connId => uri }.toList
+        uris.foreach { uri =>
+          diagnosticsOwners.remove(uri)
+          diagnostics.remove(uri)
+        }
+        uris
+      } finally {
+        stateLock.unlock()
+      }
+    ownedUris.foreach { uri =>
+      client.foreach(_.publishDiagnostics(new LspPublishDiagnosticsParams(uri, java.util.Collections.emptyList())))
+    }
+    // a killed server never sends taskFinish — end its progress tokens now
+    compileProgress.endAll(connId)
   }
 
   private def attachConnection(spec: BspConnectionSpec): Unit = {

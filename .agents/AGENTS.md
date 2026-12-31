@@ -90,7 +90,7 @@ There is no type inference in source-parse mode. A member selection resolves whe
 
 ## Doctor
 
-`basamake.doctor` (server command, always advertised) reports the state of the config, index, build servers and modules; `basamake.restartBuildServer` starts or restarts one. Wire format: `Doctor.scala`. The report starts nothing and makes no BSP request, since the editor polls it while its page is visible. It can download a presentation compiler, and it shows the last failed compiler request of each module
+`basamake.doctor` (server command, always advertised) reports the state of the config, index, build servers and modules; `basamake.restartBuildServer` starts or restarts one; `basamake.stopBuildServer` stops one, and editor events do not start it again. Wire format: `Doctor.scala`. The report starts nothing and makes no BSP request, since the editor polls it while its page is visible. It can download a presentation compiler, and it shows the last failed compiler request of each module
 
 ## Running main classes
 

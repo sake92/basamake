@@ -139,7 +139,7 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
-  test("doctor: build server not running → connected, with its modules; restart; a failure and its reason") {
+  test("doctor: build server not running → connected, with its modules; restart; stop; a failure and its reason") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-doctor")
     val client = LspTestClient.start(root, reconnectGraceMs = 500)
     def server() = client.doctor().getAsJsonArray("buildServers").get(0).getAsJsonObject
@@ -166,6 +166,16 @@ class LspIntegrationTest extends FunSuite {
       assertEquals(server().get("state").getAsString, "connected")
       assert(buildServerPids().intersect(before).isEmpty, "the old process is gone")
       assert(client.restartBuildServer(".bsp/other.json").isLeft)
+
+      val restarted = buildServerPids() -- before
+      assertEquals(client.stopBuildServer(".bsp/scala-cli.json"), Right(()))
+      assertEquals(server().get("state").getAsString, "stopped")
+      assert(buildServerPids().intersect(restarted).isEmpty, "the process is gone")
+      client.replaceAndSave("Main.scala", os.read(root / "Main.scala") + "\n// changed\n")
+      Thread.sleep(2000)
+      assertEquals(server().get("state").getAsString, "stopped", "a save does not start it")
+      assertEquals(client.restartBuildServer(".bsp/scala-cli.json"), Right(()))
+      assertEquals(server().get("state").getAsString, "connected")
 
       os.write.over(root / ".bsp" / "scala-cli.json",
         """{"name": "scala-cli", "argv": ["sh", "-c", "echo disk full >&2; exit 1"], "version": "1", "bspVersion": "2.1.0", "languages": ["scala"]}""")

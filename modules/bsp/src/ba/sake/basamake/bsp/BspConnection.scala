@@ -49,6 +49,8 @@ class BspConnection (
   @volatile private var alive = false
   /** A closed connection is terminal: late LSP/watcher work must not respawn it. */
   @volatile private var closed = false
+  /** Stopped by the user: only [[restart]] starts it again, not editor events. */
+  @volatile private var stopped = false
   /** Why the last attempt to connect failed; None once it is retried. */
   @volatile private var connectFailure: Option[String] = None
   @volatile private var inverseSourcesUnsupported = false
@@ -139,12 +141,12 @@ class BspConnection (
   private val ShutdownTimeoutSec = 2L
 
   def ensureConnected(): Unit = {
-    if (closed) return
+    if (closed || stopped) return
     if (alive) return
     if (spawning) return          // another caller is spawning; any intent is already queued
     spawnLock.lock()
     try {
-      if (closed) return
+      if (closed || stopped) return
       if (alive) return           // re-check after lock acquire
       if (spawning) return        // another thread started spawn between our check and lock
       spawning = true
@@ -188,7 +190,7 @@ class BspConnection (
   }
 
   def poke(): Unit = {
-    if (closed) return
+    if (closed || stopped) return
     if (!alive) {
       if (spawning) return         // spawn in progress → no-op
       ensureConnected()
@@ -219,7 +221,7 @@ class BspConnection (
     * per target: at most one pending + one running compile per target, so a burst
     * of didOpen/didSave/watcher events collapses into a single build. */
   def requestCompile(uri: String): Unit = {
-    if (closed) return
+    if (closed || stopped) return
     if (!autoCompile) { poke(); return }
     if (!alive) {
       earlyRunnableUris.add(uri)
@@ -517,6 +519,7 @@ class BspConnection (
         spawnLock.unlock()
       }
       buildServer match {
+        case _ if stopped => Left(s"Cannot run $name: $buildTool is stopped. Start it in Basamake Doctor.")
         case _ if !alive => Left(s"Not connected to $buildTool.")
         case Some(server: JvmBuildServer) if java.lang.Boolean.TRUE == supported(capabilities) =>
           // on the compile thread, so it never overlaps a compile triggered by a save
@@ -729,6 +732,7 @@ class BspConnection (
   def state: BuildServerState =
     if (alive) BuildServerState.Connected
     else if (spawning) BuildServerState.Starting
+    else if (stopped) BuildServerState.Stopped
     else connectFailure.fold(BuildServerState.NotRunning)(BuildServerState.Failed(_))
 
   /** Starts the build server, after stopping it if it runs. Throws when it does not start. */
@@ -738,8 +742,24 @@ class BspConnection (
       killTree()
       alive = false
       forgetRunningCompiles()
+      stopped = false
     } finally { spawnLock.unlock() }
     ensureConnected()
+  }
+
+  /** Stops the build server until [[restart]]. */
+  def stop(): Unit = {
+    spawnLock.lock() // also waits for a start in progress
+    try {
+      stopped = true
+      alive = false
+      connectFailure = None
+      pendingCompileTargetIds.clear()
+      pendingCompileUris.clear()
+      pendingCompileTargets.clear()
+      tryGracefulShutdown()
+      killTree()
+    } finally { spawnLock.unlock() }
   }
 
   /** The modules of a connected build server; no RPC. */

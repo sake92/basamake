@@ -17,7 +17,7 @@ private[lsp] final case class DoctorReport(
 
 private[lsp] final case class DoctorJava(version: String, home: String, usedHeapMb: Long, maxHeapMb: Long) derives JsonRW
 
-/** @param state `connected`, `starting`, `notRunning`, `disabled` or `failed` */
+/** @param state `connected`, `starting`, `notRunning`, `stopped` (by the user), `disabled` or `failed` */
 private[lsp] final case class DoctorBuildServer(
     name: String,
     bspFile: String,
@@ -42,12 +42,15 @@ private[lsp] object Doctor {
   val Command = "basamake.doctor"
   /** Argument: `{bspFile}`, as in the report. Answers once the build server is connected. */
   val RestartBuildServerCommand = "basamake.restartBuildServer"
+  /** Argument: `{bspFile}`. The build server stays stopped until it is restarted. */
+  val StopBuildServerCommand = "basamake.stopBuildServer"
 
   def buildServer(status: BuildServerStatus, compilerProblem: ba.sake.basamake.bsp.ScalaPresentationTarget => Option[String]): DoctorBuildServer = {
     val (state, problem) = status.state match {
       case BuildServerState.Connected      => ("connected", None)
       case BuildServerState.Starting       => ("starting", None)
       case BuildServerState.NotRunning     => ("notRunning", None)
+      case BuildServerState.Stopped        => ("stopped", None)
       case BuildServerState.Disabled       => ("disabled", None)
       case BuildServerState.Failed(reason) => ("failed", Some(reason))
     }

@@ -12,7 +12,7 @@ final case class BuildServerStatus(
 )
 
 enum BuildServerState {
-  case Connected, Starting, NotRunning, Disabled
+  case Connected, Starting, NotRunning, Stopped, Disabled
   case Failed(reason: String)
 }
 

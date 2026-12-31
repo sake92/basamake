@@ -144,6 +144,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     val commands = List(
       Some(Doctor.Command),
       Some(Doctor.RestartBuildServerCommand),
+      Some(Doctor.StopBuildServerCommand),
       Option.when(runCommandsEnabled)(RunLenses.ResolveRunCommand),
       Option.when(testCommandsEnabled)(TestLenses.ResolveTestCommand),
       Option.when(parentLensesEnabled)(ParentLenses.ResolveParentCommand)
@@ -675,6 +676,8 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
         case Doctor.Command => Right(Doctor.toJson(doctorReport()))
         case Doctor.RestartBuildServerCommand =>
           RunLenses.argument(params, "bspFile").flatMap(bspManager.restartBuildServer).map(_ => null)
+        case Doctor.StopBuildServerCommand =>
+          RunLenses.argument(params, "bspFile").flatMap(bspManager.stopBuildServer).map(_ => null)
         case other => Left(s"Unknown command: $other")
       }
       result match {

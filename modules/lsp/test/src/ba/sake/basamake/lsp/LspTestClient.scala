@@ -187,11 +187,15 @@ final class LspTestClient private (
   }
 
   /** Left = error shown to the user. */
-  def restartBuildServer(bspFile: String): Either[String, Unit] = {
+  def restartBuildServer(bspFile: String): Either[String, Unit] = buildServerCommand("basamake.restartBuildServer", bspFile)
+
+  def stopBuildServer(bspFile: String): Either[String, Unit] = buildServerCommand("basamake.stopBuildServer", bspFile)
+
+  private def buildServerCommand(command: String, bspFile: String): Either[String, Unit] = {
     val argument = new com.google.gson.JsonObject()
     argument.addProperty("bspFile", bspFile)
     try {
-      proxy.getWorkspaceService.executeCommand(new ExecuteCommandParams("basamake.restartBuildServer", java.util.List.of(argument))).get(120, TimeUnit.SECONDS)
+      proxy.getWorkspaceService.executeCommand(new ExecuteCommandParams(command, java.util.List.of(argument))).get(120, TimeUnit.SECONDS)
       Right(())
     } catch { case e: java.util.concurrent.ExecutionException => Left(e.getCause.getMessage) }
   }
