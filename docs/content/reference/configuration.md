@@ -100,7 +100,7 @@ or negate existing exclusions.
 
 | Path | Contents |
 |---|---|
-| `.basamake/logs/basamake.log` | Runtime logs. |
+| `.basamake/logs/basamake.log` | Runtime logs. At 10 MB the file is renamed to `basamake-<date>_<time>.log`, kept for 7 days. All logs together take at most 100 MB. |
 | `.basamake/data.json` | Internal generated state. |
 | `.basamake/status.json` | Internal generated status. |
 
