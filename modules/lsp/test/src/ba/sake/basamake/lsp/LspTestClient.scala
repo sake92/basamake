@@ -261,7 +261,7 @@ object LspTestClient {
     val serverRead = java.nio.channels.Channels.newInputStream(clientToServer.source())
     val clientWrite = java.nio.channels.Channels.newOutputStream(clientToServer.sink())
     val clientRead = java.nio.channels.Channels.newInputStream(serverToClient.source())
-    val serverWrite = java.nio.channels.Channels.newOutputStream(serverToClient.sink())
+    val serverWrite = new StdoutLikeStream(java.nio.channels.Channels.newOutputStream(serverToClient.sink()))
 
     val server = new BasamakeLanguageServer(root)
     val serverLauncher = LSPLauncher.createServerLauncher(server, serverRead, serverWrite)
