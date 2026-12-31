@@ -46,6 +46,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
         <li><a href="#run-an-app-from-the-editor">Run an app from the editor</a>
          <ul>
           <li><a href="#when-the-button-does-not-show-up">When the button does not show up</a></li>
+          <li><a href="#when-it-compiles">When it compiles</a></li>
           <li><a href="#what-it-uses">What it uses</a></li>
          </ul></li>
        </ul>
@@ -56,11 +57,15 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
     <div></div>
    </div>
    <h1 id="run-an-app-from-the-editor">Run an app from the editor<a href="#run-an-app-from-the-editor" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h1>
-   <p>In VS Code, Basamake shows <strong>▶ Run</strong> above every main class in Scala and Java files. Click it to save your files, compile, and start the app in a terminal, where you can type input and stop it with <code>Ctrl+C</code>.</p>
+   <p>In VS Code, Basamake shows <strong>▶ Run</strong> above every main class in Scala and Java files. Click it to save your files, compile if needed, and start the app in a terminal, where you can type input and stop it with <code>Ctrl+C</code>.</p>
    <p>If the same file belongs to several JVM build targets, for example two Scala versions, Basamake asks which one to run. Scala.js and Scala Native targets are not offered.</p>
    <h2 id="when-the-button-does-not-show-up">When the button does not show up<a href="#when-the-button-does-not-show-up" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>The build tool decides what is a main class, so the button appears only after the file's module has compiled successfully once. Basamake remembers it, so the next time you open the project the button is there right away. A new main class gets its button after the next successful compile.</p>
-   <p>If you chose <strong>Don't compile on change</strong>, the button appears after your build tool compiles. Clicking it always compiles, even in this mode.</p>
+   <p>If you chose <strong>Don't compile on change</strong>, the button appears after your build tool compiles. Clicking it compiles if needed, even in this mode.</p>
+   <h2 id="when-it-compiles">When it compiles<a href="#when-it-compiles" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
+   <p>The first run of a module compiles it and remembers how to start it. If nothing has changed since, the next run starts right away, even if you have just reopened the project and the build tool is not ready yet. Basamake compiles again when a source, resource, build file or JAR of the module or of the modules it depends on has changed.</p>
+   <p>Some changes are not noticed, such as inputs of source generators that are outside of the source folders, or environment variables that your build reads. Save any source file of the module to make the next run compile.</p>
+   <p>The remembered settings, including environment variables set by the build tool, are in the <code>.basamake</code> folder, in a file that only you can read. Keep <code>.basamake</code> out of git.</p>
    <h2 id="what-it-uses">What it uses<a href="#what-it-uses" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>The classpath, JVM options, environment variables, working directory and JDK all come from the build tool, so change them there. Your build tool must support the BSP <code>buildTarget/jvmRunEnvironment</code> request; deder, sbt, Mill and Scala CLI do.</p>
    <p>The app must run on Java 11 or newer.</p>

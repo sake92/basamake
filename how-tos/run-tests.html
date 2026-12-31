@@ -56,7 +56,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
     <div></div>
    </div>
    <h1 id="run-tests-from-the-editor">Run tests from the editor<a href="#run-tests-from-the-editor" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h1>
-   <p>In VS Code, Basamake shows <strong>▶ Test</strong> above every test suite. Click it to save your files, compile, and run the whole suite in a terminal.</p>
+   <p>In VS Code, Basamake shows <strong>▶ Test</strong> above every test suite. Click it to save your files, compile if needed, and run the whole suite in a terminal. If nothing has changed since the last test run of the module, <a href="https://sake92.github.io/basamake/how-tos/run-an-app.html#when-it-compiles">it starts right away</a>.</p>
    <p>These test frameworks are supported: munit, ScalaTest, utest, ZIO Test, weaver, specs2, ScalaCheck and JUnit (with <code>junit-interface</code>).</p>
    <p>For munit, JUnit and ScalaTest suites with <code>test("...")</code>, every test has its own <strong>▶ Test</strong> button too. It is missing for tests whose name is computed, such as <code>test(s"case $i")</code>, and for tests inherited from another class.</p>
    <p>If the same file belongs to several JVM build targets, Basamake asks which one to use.</p>
