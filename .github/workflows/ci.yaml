@@ -42,6 +42,11 @@ jobs:
       - name: Unit tests
         shell: bash -eo pipefail {0}
         run: deder exec -t test -m modules-core-test -m modules-index-test -m modules-bsp-test
+      # scala-cli gives its Bloop server 30s to start. Tests kill the whole process tree of
+      # a build server, so a Bloop started by one of them would have to start again and again.
+      - name: Start Bloop
+        if: success() || failure()
+        run: for i in 1 2 3; do scala-cli --power bloop start && exit 0; done; exit 1
       # Separate: these start real scala-cli BSP servers, which can die at startup
       # when the index tests run scala-cli at the same time on a cold cache.
       - name: LSP tests
