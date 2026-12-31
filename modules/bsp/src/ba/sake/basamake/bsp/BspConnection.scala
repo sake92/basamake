@@ -462,7 +462,7 @@ class BspConnection (
     try {
       val compiled = semanticdbDirByTarget.get(target).map(d => newest(d / "META-INF" / "semanticdb", Set("semanticdb"))).getOrElse(0L)
       compiled > 0 && sourceDirsByTarget.getOrElse(target, Nil).flatMap(BspConnection.toPath).forall { dir =>
-        newest(dir, Set("scala", "java"), skip = p => p.last.startsWith(".") || GitIgnoreEngine.alwaysSkipDirNames.contains(p.last)) <= compiled
+        newest(dir, Set("scala", "java", "sc"), skip = p => p.last.startsWith(".") || GitIgnoreEngine.alwaysSkipDirNames.contains(p.last)) <= compiled
       }
     } catch {
       case e: java.io.IOException => // files come and go during a build; its next output asks again

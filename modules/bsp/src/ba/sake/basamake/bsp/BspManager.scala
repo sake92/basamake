@@ -344,7 +344,7 @@ class BspManager (
 
   private def isWatchedSource(uri: String): Boolean = {
     val lower = uri.toLowerCase(java.util.Locale.ROOT)
-    lower.endsWith(".scala") || lower.endsWith(".java") || lower.endsWith(".sbt")
+    lower.endsWith(".scala") || lower.endsWith(".java") || lower.endsWith(".sbt") || lower.endsWith(".sc")
   }
 
   /** WatchFilter also ignores everything outside the workspace; those files keep

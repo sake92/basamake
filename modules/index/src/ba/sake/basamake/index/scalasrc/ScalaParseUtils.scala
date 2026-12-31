@@ -105,6 +105,14 @@ object ScalaParseUtils {
       case ScalaFileStyle.Script => None // `rootOwner` already owns every statement
     }
 
+  /** Whether scala-cli runs the script `path` through `className`: `a-b/my-script.sc` is
+    * `a$minusb.my$minusscript_sc`. How many folders are in the package depends on the build root. */
+  def isScriptMainClass(path: os.Path, className: String): Boolean =
+    path.ext == "sc" && {
+      val segments = className.split('.').toList.map(NameTransformer.decode)
+      path.segments.toList.endsWith(segments.init :+ s"${segments.last.stripSuffix("_sc")}.sc") && segments.last.endsWith("_sc")
+    }
+
   /** Owner of a file's outermost statements: the empty package, or for a script
     * the class scala-cli wraps it in (`my-script.sc` → `my$minusscript$_#`).
     *

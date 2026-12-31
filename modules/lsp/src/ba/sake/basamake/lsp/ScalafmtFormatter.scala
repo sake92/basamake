@@ -58,7 +58,7 @@ private[lsp] final class ScalafmtFormatter(
 
   /** Not for library sources, which are outside of the workspace. */
   private def isFormattable(path: os.Path): Boolean =
-    (path.ext == "scala" || path.ext == "sbt") && path.startsWith(workspaceRoot) && os.isFile(config)
+    (path.ext == "scala" || path.ext == "sbt" || path.ext == "sc") && path.startsWith(workspaceRoot) && os.isFile(config)
 
   /** Cached until the configuration changes. */
   private def session(): Either[String, ScalafmtSession] = {

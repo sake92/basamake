@@ -97,7 +97,7 @@ There is no type inference in source-parse mode. A member selection resolves whe
 - Clients opt in with initializationOptions `{"runCommands": true}`; only then are code lenses advertised and main classes requested. Wire format: `RunLenses.scala`
 - Main classes come from BSP `scalaMainClasses`, cached per JVM target. It is asked only right after a compile, because sbt compiles in order to answer it. With `autoCompile=false` that means after external SemanticDB changes, and only if no source is newer than that output. `codeLens` itself makes no RPC
 - Two shortcuts avoid waiting for the whole handshake, which deder answers only after compiling all modules: `data.json` keeps the main classes for the next session, and with `autoCompile=true` `onHandshakeSources` compiles the modules of the open files and asks for their main classes as soon as targets and sources are known. `resolveRun` waits for a handshake in progress
-- `WorkspaceIndex.mainClassDefinition` only maps a reported class name to its line
+- `WorkspaceIndex.mainClassDefinition` only maps a reported class name to its line. scala-cli runs `a/hello.sc` through a generated class `a.hello_sc`, which is in no source, so it is matched by the path of the script
 - `basamake.resolveRun` compiles the target (on the connection's compile thread, also with `autoCompile=false`), then asks `jvmRunEnvironment`, unless `LaunchCache` has settings that are still valid. The editor starts the process itself, so it owns the terminal, stdin and Ctrl+C
 
 ### Running without a compile

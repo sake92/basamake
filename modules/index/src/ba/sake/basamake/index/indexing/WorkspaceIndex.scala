@@ -7,7 +7,7 @@ import scala.util.boundary, boundary.break
 import com.typesafe.scalalogging.StrictLogging
 import scala.meta.internal.semanticdb.Range
 import ba.sake.basamake.index.*
-import ba.sake.basamake.index.scalasrc.{ScalaDefinitionsExtractor, ScalaReferencesResolver}
+import ba.sake.basamake.index.scalasrc.{ScalaDefinitionsExtractor, ScalaParseUtils, ScalaReferencesResolver}
 import ba.sake.basamake.index.javasrc.{JavaDefinitionsExtractor, JavaReferencesResolver}
 
 /** A mention of a symbol in the file that was asked about. */
@@ -186,10 +186,10 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     debugDumps.writeDebugDump()
   }
 
-  /** Walk the workspace for scala/sbt/java sources and (re)seed the source map.
+  /** Walk the workspace for scala/sc/sbt/java sources and (re)seed the source map.
     * Returns the discovered files grouped by extension. */
   private def discoverAndSeedSources(): (Vector[os.Path], Vector[os.Path], Vector[os.Path]) = {
-    val relevantExtensions = Set("scala", "java", "sbt")
+    val relevantExtensions = WorkspaceIndex.SourceExtensions
     def skip(p: os.Path): Boolean =
       if os.isDir(p) then GitIgnoreEngine.alwaysSkipDirNames.contains(p.last) || ignoreEngine.isIgnored(p, isDir = true)
       else if os.isFile(p) then !relevantExtensions.contains(p.ext) || ignoreEngine.isIgnored(p, isDir = false)
@@ -198,7 +198,7 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
     val tDiscoveryStart = System.nanoTime()
     val sources = os.walk(workspacePath, skip = skip)
     val fileGroups = sources.groupBy(_.ext)
-    val scalaFiles = fileGroups.getOrElse("scala", Vector.empty).toVector
+    val scalaFiles = (fileGroups.getOrElse("scala", Vector.empty) ++ fileGroups.getOrElse("sc", Vector.empty)).toVector
     val sbtFiles = fileGroups.getOrElse("sbt", Vector.empty).toVector
     val javaFiles = fileGroups.getOrElse("java", Vector.empty).toVector
     logger.info(s"Found files: scala=${scalaFiles.size}, sbt=${sbtFiles.size}, java=${javaFiles.size} (${elapsedMs(tDiscoveryStart)}ms)")
@@ -828,8 +828,11 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
 
   /** Where `path` declares the main class or test suite `className` (a JVM name): an object, a
     * class, or a `@main` method, whose class is named after the method and lives
-    * directly in the package. None when another file declares it. */
+    * directly in the package. A script runs through a class that scala-cli generates, so
+    * that one is at the start of the file. None when another file declares it. */
   def mainClassDefinition(path: os.Path, className: String): Option[SymbolDefinition] = {
+    if (ScalaParseUtils.isScriptMainClass(path, className))
+      return Some(SymbolDefinition(className, path.last, isType = false, Range(0, 0, 0, 0), path))
     val segments = className.split('.').toList
     val owner = SymbolUtils.packageOwner(segments.init)
     val encoded = segments.last
@@ -1048,7 +1051,7 @@ object WorkspaceIndex {
 
   private val RootTypes = List("java/lang/Object#", "scala/Any#", "scala/AnyRef#")
 
-  private val SourceExtensions = Set("scala", "sbt", "java")
+  private val SourceExtensions = Set("scala", "sc", "sbt", "java")
 
   /** Conservative cap for CPU-bound fallback extraction — leaves CPU capacity
     * for LSP, BSP, and JDK work: half the cores, at least 2, at most 8.

@@ -30,6 +30,21 @@ class MainClassDefinitionTest extends FunSuite {
     )
   }
 
+  test("scripts run through a generated class, shown at the start of the script") {
+    check(
+      "hello.sc" -> "// comment\nprintln(1)\n",
+      "my-dir/x.y.sc" -> "println(1)\n",
+      "Other.scala" -> "object Other\n"
+    )(
+      ("hello.sc", "hello_sc") -> Some(0),
+      ("hello.sc", "a.hello_sc") -> None,
+      ("hello.sc", "hello") -> None,
+      ("my-dir/x.y.sc", "my$minusdir.x$u002Ey_sc") -> Some(0),
+      ("my-dir/x.y.sc", "hello_sc") -> None,
+      ("Other.scala", "hello_sc") -> None
+    )
+  }
+
   test("@main methods: top level, inside an object, and with an encoded name") {
     check(
       "A.scala" -> "package a\n\n@main def hey(): Unit = ()\n\n@main def `do-it`(): Unit = ()\n",

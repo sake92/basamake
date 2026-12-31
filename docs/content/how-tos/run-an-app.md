@@ -9,14 +9,16 @@ In VS Code, Basamake shows **▶ Run** above every main class in Scala and Java
 files. Click it to save your files, compile if needed, and start the app in a terminal,
 where you can type input and stop it with `Ctrl+C`.
 
+Scala CLI scripts (`.sc` files) have it at the top of the file.
+
 If the same file belongs to several JVM build targets, for example two Scala
 versions, Basamake asks which one to run. Scala.js and Scala Native targets are
 not offered.
 
 ## Pass program arguments
 
-Run **Basamake: Run with Arguments...** from the Command Palette, pick a main class
-of the current file, and type the arguments. Quote the ones with spaces: `--name "Ada Lovelace"`.
+Click **Run with args...** next to **▶ Run**, or run **Basamake: Run with Arguments...**
+from the Command Palette, and type the arguments. Quote the ones with spaces: `--name "Ada Lovelace"`.
 Basamake suggests the same arguments the next time. **▶ Run** starts the app without arguments.
 
 ## When the button does not show up

@@ -521,6 +521,33 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
+  test("run lens: scripts, also of the same name in another folder, and after an edit") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-run-script")
+    os.remove(root / "Main.scala")
+    os.write(root / "hello.sc", "// a script\nprintln(\"root \" + args.toList)\n")
+    os.write(root / "my-dir" / "hello.sc", "println(\"nested\")\n", createFolders = true)
+    val client = LspTestClient.start(root)
+    def run(relPath: String, args: String*): String = {
+      val lenses = client.awaitUntil(ColdStartTimeoutSec, pollMs = 200)(client.codeLenses(relPath))(_.nonEmpty)
+      assertEquals(lenses.map(_.getRange.getStart.getLine), List(0), relPath)
+      val command = client.resolveRun(lenses.head).fold(fail(_), identity)
+      val classpath = command.getAsJsonArray("classpath").asScala.map(_.getAsString).mkString(java.io.File.pathSeparator)
+      os.proc(command.get("java").getAsString, "-cp", classpath, command.get("mainClass").getAsString, args)
+        .call(cwd = os.Path(command.get("cwd").getAsString)).out.text().trim
+    }
+    try {
+      client.initialize(runCommands = true)
+      client.open("hello.sc")
+      assertEquals(run("hello.sc", "x", "y"), "root List(x, y)")
+      assertEquals(run("my-dir/hello.sc"), "nested")
+      client.replaceAndSave("hello.sc", "println(\"edited\")\n")
+      assertEquals(run("hello.sc"), "edited")
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
   test("run lens: after a restart, an unchanged app runs without the build server, an edited one is compiled") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-run-instant")
     def session(body: LspTestClient => Unit): Unit = {

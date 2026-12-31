@@ -13,7 +13,8 @@ import org.eclipse.lsp4j.jsonrpc.messages.{ResponseError, ResponseErrorCode}
 import ba.sake.basamake.index.{TestCase, TestCases, UntypedDefinitions}
 import ba.sake.basamake.index.{SymbolDefinition, InMemorySymbolTable, HoverProvider}
 import ba.sake.basamake.index.indexing.{WorkspaceIndex, IndexedSymbolTable, SourceJarIndexer}
-import ba.sake.basamake.bsp.{BspManager, BspWarmStart, ScalaPresentationTarget}
+import ba.sake.basamake.index.scalasrc.ScalaParseUtils
+import ba.sake.basamake.bsp.{BspManager, BspWarmStart, RunnableClass, ScalaPresentationTarget}
 import ba.sake.basamake.config.BasamakeConfig
 import ba.sake.basamake.util.LoggingUtils
 
@@ -292,11 +293,11 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       Option.when(parsed.getScheme == "file")(os.Path(parsed))
     } catch { case _: Exception => None }
 
-  /** Convert a watched-file URI to a source path (.scala/.java/.sbt only). */
+  /** Convert a watched-file URI to a source path (see [[isBuildSource]]). */
   private def uriToSourcePath(uri: String): Option[os.Path] =
     try {
       val p = os.Path(URI.create(uri))
-      if (p.ext == "scala" || p.ext == "java" || p.ext == "sbt") Some(p) else None
+      if (isBuildSource(p)) Some(p) else None
     } catch { case _: Exception => None }
 
   /** Validate at the edge: invalid config paths degrade to the default with a
@@ -401,7 +402,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   }
 
   private def isBuildSource(path: os.Path): Boolean =
-    path.ext == "scala" || path.ext == "java" || path.ext == "sbt"
+    path.ext == "scala" || path.ext == "java" || path.ext == "sbt" || path.ext == "sc"
 
   override def didChange(params: DidChangeTextDocumentParams): Unit = filePath(params.getTextDocument.getUri).foreach { path =>
     val uri = params.getTextDocument.getUri
@@ -646,7 +647,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
         val unsaved = unsavedPositions(path)
         def rangeOf(definition: SymbolDefinition) = toLspLocation(definition, unsaved).getRange
         val runLenses = for {
-          (className, mains) <- if (runCommandsEnabled) bspManager.mainClassesFor(uri).groupBy(_.className).toList else Nil
+          (className, mains) <- if (runCommandsEnabled) mainClassesOf(uri, path) else Nil
           definition <- workspaceIndex.mainClassDefinition(path, className)
         } yield RunLenses.lens(uri, rangeOf(definition), className, mains)
         val testLenses = for {
@@ -663,6 +664,14 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       }
       lenses.sortBy(l => (l.getRange.getStart.getLine, l.getRange.getStart.getCharacter)).asJava
     }, navigationExecutor)
+
+  private def mainClassesOf(uri: String, path: os.Path): List[(String, List[RunnableClass])] = {
+    val byName = bspManager.mainClassesFor(uri).groupBy(_.className).toList
+    if (path.ext == "sc") {
+      // `hello_sc` fits both `hello.sc` and `a/hello.sc`, but the latter also has `a.hello_sc`
+      byName.filter((name, _) => ScalaParseUtils.isScriptMainClass(path, name)).maxByOption(_._1.count(_ == '.')).toList
+    } else byName
+  }
 
   override def executeCommand(params: ExecuteCommandParams): CompletableFuture[Object] =
     CompletableFuture.supplyAsync(() => {

@@ -5,7 +5,7 @@ description: Format Scala files with the scalafmt version and rules of your proj
 
 # Format code
 
-Basamake formats `.scala` and `.sbt` files with [scalafmt](https://scalameta.org/scalafmt/).
+Basamake formats `.scala`, `.sc` and `.sbt` files with [scalafmt](https://scalameta.org/scalafmt/).
 It needs a `.scalafmt.conf` in the workspace root, with at least a version and a dialect:
 
 ```
