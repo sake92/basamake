@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the server and opens a VS Code window with it and the local extension.
-# Run it again after a change: it rebuilds, and reloads that window.
+# Run it again after a change: it rebuilds, and reloads the window of that project.
 #
 # Usage: scripts/try-local.sh [project-folder] [more arguments for code]
 # The extension is ../basamake-vscode, or BASAMAKE_VSCODE if set.
@@ -27,5 +27,12 @@ if [ ! -d "$extension/node_modules" ]; then (cd "$extension" && npm ci); fi
 cp .deder/out/modules-lsp/assembly/out.jar "$extension/basamake.jar.tmp"
 mv "$extension/basamake.jar.tmp" "$extension/basamake.jar"
 
+# VS Code reloads an open window that has the same extension path, and ignores the folder it is given.
+# So each project gets its own path. In the main checkout, to be the same from every worktree.
+links="$main_checkout/tmp/try-local"
+link="$links/$(basename "$project")-$(printf %s "$project" | cksum | cut -d' ' -f1)"
+mkdir -p "$links"
+ln -sfn "$extension" "$link"
+
 echo "Opening $project"
-code --extensionDevelopmentPath="$extension" "$project" "$@"
+code --extensionDevelopmentPath="$link" "$project" "$@"

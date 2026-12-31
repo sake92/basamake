@@ -13,7 +13,7 @@ git clone https://github.com/sake92/basamake-vscode.git ../basamake-vscode
 ```
 
 Without a path it opens `examples/hello`. After a change in either repo, run it again: it rebuilds
-the server and reloads that window. Your installed extension and your settings stay as they are,
+the server and reloads the window of that project. Another project opens in its own window. Your installed extension and your settings stay as they are,
 and `basamake.jarPath` and `basamake.serverVersion` are ignored in that window.
 
 Close other VS Code windows of the same project first, VS Code opens a folder only once.
