@@ -58,7 +58,7 @@ class BspInstallOfferTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
-  test("a config that cannot be read is reported at startup and after each change") {
+  test("a config that cannot be read is reported once, at startup and when it changes") {
     val root = fixture("broken-config")
     val config = root / ".basamake" / "config.json"
     os.write.over(config, """{"enableJdkIndexing":false,"bspOverrides":[{"enabled":true}]}""", createFolders = true)
@@ -71,11 +71,19 @@ class BspInstallOfferTest extends FunSuite {
       assertEquals(problems.size, 1)
       assert(problems.head.contains("bspFile"), problems.head)
 
-      def writeAndWait(text: String): Unit = { os.write.over(config, text); Thread.sleep(1500) }
-      writeAndWait("""{"enableJdkIndexing":false}""")
-      assertEquals(problems.size, 1, "a fixed config is fine")
-      writeAndWait("{broken")
-      assert(problems.size > 1, "the new mistake is reported")
+      // like an editor that first empties the file, slowly
+      val fixed = """{"enableJdkIndexing":false}"""
+      os.write.over(config, "")
+      Thread.sleep(100)
+      os.write.over(config, fixed)
+      Thread.sleep(2000)
+      assertEquals(problems.size, 1, "neither the fixed config nor a half-written one is a problem")
+
+      os.write.over(config, "{broken")
+      val deadline = System.currentTimeMillis() + 10_000
+      while (problems.size < 2 && System.currentTimeMillis() < deadline) Thread.sleep(50)
+      Thread.sleep(1000)
+      assertEquals(problems.size, 2, "the new mistake is reported once")
     } finally {
       server.cleanup()
       os.remove.all(root)

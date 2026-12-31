@@ -42,6 +42,7 @@ class BspManager (
   @volatile private var indexListener: () => Unit = () => ()
   private var knownBspFiles: Set[os.Path] = Set.empty
   @volatile private var configState: BasamakeConfig = config
+  private val reportedConfigProblem = new java.util.concurrent.atomic.AtomicReference[Option[String]](None)
 
   private val watchFilter = new WatchFilter(workspaceRoot, config)
   private val bspWatcher = new BspWatcher(
@@ -58,6 +59,8 @@ class BspManager (
       catch { case e: Exception => logger.error(s"Failed to process .bsp changes: ${e.getMessage}", e) }
     },
     onConfigChanged = () => {
+      // the file can be half-written: only a problem that stays is one
+      if (BasamakeConfig.problem(workspaceRoot).isDefined) Thread.sleep(300)
       reportConfigProblem()
       stateLock.lock()
       try {
@@ -119,10 +122,16 @@ class BspManager (
     bspWatcher.start()
   }
 
-  private def reportConfigProblem(): Unit =
-    for (problem <- BasamakeConfig.problem(workspaceRoot); c <- client)
-      c.showMessage(new org.eclipse.lsp4j.MessageParams(org.eclipse.lsp4j.MessageType.Error,
-        s"Basamake cannot read .basamake/config.json and uses the default settings: $problem"))
+  /** Tells the user, once per problem: one save can cause several file events. */
+  private def reportConfigProblem(): Unit = {
+    val problem = BasamakeConfig.problem(workspaceRoot)
+    val previous = reportedConfigProblem.getAndSet(problem)
+    if (problem != previous) {
+      for (p <- problem; c <- client)
+        c.showMessage(new org.eclipse.lsp4j.MessageParams(org.eclipse.lsp4j.MessageType.Error,
+          s"Basamake cannot read .basamake/config.json and uses the default settings: $p"))
+    }
+  }
 
   // ---- poke: the one entry point from LSP handlers ----
   // makes sure BSP connection is alive, respawns if needed, and (when requested)
