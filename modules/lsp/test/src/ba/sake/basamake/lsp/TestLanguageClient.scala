@@ -7,8 +7,11 @@ import org.eclipse.lsp4j.services.LanguageClient
 
 /** The single reusable LanguageClient for lsp tests. Captures diagnostics,
   * log messages and progress; replaces the old fakeClient / capturingClient /
-  * progressClient triple. */
-final class TestLanguageClient extends LanguageClient {
+  * progressClient triple.
+  *
+  * @param buildServerLogs added to the error when the build server cannot be started
+  * @param reconnectGraceMs how long a failed connection may take to be retried */
+final class TestLanguageClient(buildServerLogs: () => String = () => "", reconnectGraceMs: Long = 10_000) extends LanguageClient {
 
   private val lock = new Object
   private var diagByUri = Map.empty[String, List[Diagnostic]]
@@ -44,7 +47,21 @@ final class TestLanguageClient extends LanguageClient {
     CompletableFuture.completedFuture(null)
   }
   val codeLensRefreshes = new java.util.concurrent.atomic.AtomicInteger()
-  override def logMessage(p: MessageParams): Unit = messages.add(p)
+  override def logMessage(p: MessageParams): Unit = {
+    messages.add(p)
+    val message = p.getMessage
+    if (message.startsWith("Failed to connect to ")) connectFailure = Some((System.currentTimeMillis(), message))
+    else if (message.startsWith("Connecting to ") || message.startsWith("Connected to ")) connectFailure = None
+  }
+
+  /** When and why connecting failed; None again once it is retried. */
+  @volatile private var connectFailure: Option[(Long, String)] = None
+
+  /** Throws when the build server did not start and nothing is retrying: whatever a test
+    * waits for would never come. */
+  def requireBuildServer(): Unit = connectFailure.foreach { (failedAt, message) =>
+    if (System.currentTimeMillis() - failedAt > reconnectGraceMs) throw new AssertionError(s"$message\n${buildServerLogs()}")
+  }
   override def createProgress(p: WorkDoneProgressCreateParams): CompletableFuture[Void] =
     CompletableFuture.completedFuture(null)
   override def notifyProgress(p: ProgressParams): Unit = progress.add(p)
@@ -68,6 +85,7 @@ final class TestLanguageClient extends LanguageClient {
     def newMsgs: List[MessageParams] = messages.asScala.toList.drop(startIdx)
     while (System.currentTimeMillis() < deadline) {
       if (newMsgs.exists(m => m.getType == MessageType.Info && m.getMessage.startsWith("Compiled"))) return
+      requireBuildServer()
       Thread.sleep(100)
     }
     throw new AssertionError(
@@ -86,6 +104,7 @@ final class TestLanguageClient extends LanguageClient {
       def ready: Boolean =
         publishCountByUri.getOrElse(uri, 0) >= minPublishCount && predicate(diagByUri.getOrElse(uri, Nil))
       while (!ready && System.currentTimeMillis() < deadline) {
+        requireBuildServer()
         val remaining = deadline - System.currentTimeMillis()
         if (remaining > 0) lock.wait(math.min(remaining, 200L))
       }

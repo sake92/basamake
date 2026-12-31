@@ -232,6 +232,7 @@ final class LspTestClient private (
     val deadline = System.currentTimeMillis() + timeoutSec * 1000
     var last: A = f
     while (!pred(last) && System.currentTimeMillis() < deadline) {
+      client.requireBuildServer()
       Thread.sleep(pollMs)
       last = f
     }
@@ -269,9 +270,16 @@ final class LspTestClient private (
 }
 
 object LspTestClient {
+  /** What the build servers of `root` wrote to stderr. From the start, since that is where a crash gives its reason. */
+  private def buildServerLogs(root: os.Path): String = {
+    val dir = root / ".basamake" / "bsp"
+    val logs = if (os.isDir(dir)) os.walk(dir).filter(_.last == "stderr.log") else Nil
+    logs.map(log => s"--- $log\n${os.read.lines(log).take(200).mkString("\n")}").mkString("\n")
+  }
+
   /** Start a BasamakeLanguageServer on `root` and return a live client. */
-  def start(root: os.Path, importMode: String = "Compile on change"): LspTestClient = {
-    val client = new TestLanguageClient
+  def start(root: os.Path, importMode: String = "Compile on change", reconnectGraceMs: Long = 10_000): LspTestClient = {
+    val client = new TestLanguageClient(() => buildServerLogs(root), reconnectGraceMs)
     client.respondToMessageRequestsWith(importMode)
 
     // Real OS pipes (NIO), not PipedInput/OutputStreams: the in-memory pipes

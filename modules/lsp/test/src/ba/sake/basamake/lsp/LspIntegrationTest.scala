@@ -114,6 +114,31 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
+  test("a build server that dies at startup fails the waiting test right away, with the reason") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-dead-server")
+    val script = "echo the reason >&2; for i in 1 2 3 4 5 6 7 8; do echo at frame $i >&2; done; exit 1"
+    os.write.over(root / ".bsp" / "scala-cli.json",
+      s"""{"name": "scala-cli", "argv": ["sh", "-c", "$script"], "version": "1", "bspVersion": "2.1.0", "languages": ["scala"]}""")
+    val client = LspTestClient.start(root, reconnectGraceMs = 500)
+    try {
+      client.initialize()
+      client.open("Main.scala")
+      val waits = List[() => Any](
+        () => client.awaitDiagnostics("Main.scala", _.nonEmpty, timeoutSec = 30),
+        () => client.awaitCompileSucceeded(30),
+        () => client.awaitUntil(30, pollMs = 100)(client.codeLensRefreshes)(_ > 0)
+      )
+      waits.foreach { wait =>
+        val error = intercept[AssertionError](wait())
+        assert(error.getMessage.contains("Failed to connect to scala-cli"), error.getMessage)
+        assert(error.getMessage.contains("the reason"), error.getMessage)
+      }
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
   test("open → BSP → compile → error → fix → recompile → clear → definition") {
     val root = BspProjectFixture.prepare("errors", "lsp-e2e-errors")
     val client = LspTestClient.start(root)
