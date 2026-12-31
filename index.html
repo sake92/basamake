@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Minimalistic Scala language server — fast navigation, compiler-backed editing help, and build diagnostics">
+  <meta name="description" content="Fast, lightweight Scala language server — navigate, write, format, run and test Scala and Java code">
   <title> Basamake | Basamake Documentation </title>
   <link rel="shortcut icon" href="https://sake92.github.io/basamake/images/favicon.png" type="image/png">
   <link href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/a11y-dark.min.css" media="(prefers-color-scheme: dark)" rel="stylesheet">
@@ -57,40 +57,96 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
     <div></div>
    </div>
    <h1 id="basamake">Basamake<a href="#basamake" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h1>
-   <p><strong>Basamake</strong> is a minimalistic Scala language server for everyday work. It connects your editor to one or more <a href="https://build-server-protocol.github.io/">BSP</a> build servers and gives you the essentials:</p>
-   <ul>
-    <li><strong>Go to definition</strong> and <strong>find references</strong> for Scala and Java code</li>
-    <li><strong>Build diagnostics</strong> (errors, warnings) reported by your build tool</li>
-    <li><strong>Multiple build tools per workspace</strong> (sbt, Mill, scala-cli, deder, ...) — all discovered and routed automatically</li>
-    <li><strong>Cached indexes</strong> for dependency jars and JDK sources — fast startup and snappy navigation</li>
-    <li><strong>Hover and completion</strong> for Scala files, using the build target's presentation compiler</li>
-   </ul>
-   <p>No rename refactoring. Just the tools needed to navigate, understand, and edit Scala code — fast and stable.</p>
+   <p><strong>Basamake</strong> is a fast, lightweight Scala language server for everyday work. It connects your editor to your build tool through <a href="https://build-server-protocol.github.io/">BSP</a>, so you can navigate, write, format, run and test your Scala and Java code.</p>
    <blockquote>
     <p><strong>New here?</strong> Start with the <a href="https://sake92.github.io/basamake/tutorials/getting-started.html">Getting started tutorial</a>, then read <a href="https://sake92.github.io/basamake/explanation/how-it-works.html">How it works</a>. Already set up? See the <a href="https://sake92.github.io/basamake/reference/configuration.html">Configuration reference</a>.</p>
    </blockquote>
    <h2 id="why-basamake">Why Basamake?<a href="#why-basamake" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <ul>
     <li><strong>Snappy</strong> — BSP servers start lazily (nothing spawns at editor startup), dependency indexes are cached on disk and reused across sessions</li>
-    <li><strong>Stable</strong> — small surface area and a simple concurrency model, no heavy machinery</li>
+    <li><strong>Stable</strong> — a small codebase with a simple concurrency model</li>
     <li><strong>Robust</strong> — workspaces with several build tools just work; crashed build servers don't leave orphan processes behind</li>
     <li>See <a href="https://sake92.github.io/basamake/explanation/why-basamake.html">Why Basamake?</a> for the comparison with Metals and IntelliJ</li>
    </ul>
    <h2 id="features">Features<a href="#features" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
-   <ul>
-    <li>go to definition, including into dependency jars and JDK sources</li>
-    <li>find references, and highlight the usages of the name under the cursor</li>
-    <li>go to implementations, with their number shown above traits, classes and members in VS Code</li>
-    <li>go to the overridden member from a method that overrides it, in VS Code</li>
-    <li>file outline, and search of classes and members across the workspace</li>
-    <li>type and documentation on hover for Scala files</li>
-    <li>code completion for Scala files</li>
-    <li>formatting with scalafmt</li>
-    <li>build diagnostics from BSP servers</li>
-    <li>run Scala and Java main classes, and test suites, from VS Code</li>
-    <li>multiple BSP servers per workspace, lazily started</li>
-    <li>indexing progress reported to the editor while the workspace index is built</li>
-   </ul>
+   <table>
+    <thead>
+     <tr>
+      <th></th>
+      <th>In VS Code</th>
+      <th>Works for</th>
+     </tr>
+    </thead>
+    <tbody>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/explanation/navigation-and-indexing.html">Go to definition</a>, also into dependencies and the JDK</td>
+      <td><code>Ctrl+click</code> or <code>F12</code></td>
+      <td>Scala, Java, <code>.sbt</code></td>
+     </tr>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/explanation/navigation-and-indexing.html">Find references</a></td>
+      <td><code>Shift+F12</code>, or <code>Ctrl+click</code> on a definition</td>
+      <td>Scala, Java, <code>.sbt</code></td>
+     </tr>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/explanation/navigation-and-indexing.html#implementations">Go to implementations</a></td>
+      <td><strong>3 implementations</strong> above a type or member</td>
+      <td>Scala, Java</td>
+     </tr>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/explanation/navigation-and-indexing.html#implementations">Go to the overridden member</a></td>
+      <td><strong>↑ Shape.area</strong> above a member</td>
+      <td>Scala, Java</td>
+     </tr>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/explanation/navigation-and-indexing.html#outline-and-symbol-search">File outline</a></td>
+      <td><code>Ctrl+Shift+O</code></td>
+      <td>Scala, Java, <code>.sbt</code></td>
+     </tr>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/explanation/navigation-and-indexing.html#outline-and-symbol-search">Search classes and members</a></td>
+      <td><code>Ctrl+T</code></td>
+      <td>Scala, Java, <code>.sbt</code></td>
+     </tr>
+     <tr>
+      <td>Highlight usages</td>
+      <td>put the cursor on a name</td>
+      <td>Scala, Java, <code>.sbt</code></td>
+     </tr>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/explanation/navigation-and-indexing.html#hover-and-completion">Types and documentation</a></td>
+      <td>hover over a name</td>
+      <td>Scala</td>
+     </tr>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/explanation/navigation-and-indexing.html#hover-and-completion">Code completion</a></td>
+      <td>type, or <code>Ctrl+Space</code></td>
+      <td>Scala</td>
+     </tr>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/how-tos/format-code.html">Format with scalafmt</a></td>
+      <td><strong>Format Document</strong>, or on save</td>
+      <td>Scala, <code>.sbt</code></td>
+     </tr>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/how-tos/run-an-app.html">Run an app</a></td>
+      <td><strong>▶ Run</strong> above a main class</td>
+      <td>Scala, Java</td>
+     </tr>
+     <tr>
+      <td><a href="https://sake92.github.io/basamake/how-tos/run-tests.html">Run tests</a></td>
+      <td><strong>▶ Test</strong> above a suite or a test</td>
+      <td>Scala, Java</td>
+     </tr>
+     <tr>
+      <td>Compile errors and warnings</td>
+      <td>Problems panel</td>
+      <td>whatever your build compiles</td>
+     </tr>
+    </tbody>
+   </table>
+   <p>On macOS, use <code>Cmd</code> instead of <code>Ctrl</code>, except for <code>Ctrl+Space</code>.</p>
+   <p>Not supported yet: rename refactoring and debugging.</p>
    <h2 id="site-map">Site map<a href="#site-map" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <ul>
     <li><a href="https://sake92.github.io/basamake/tutorials/index.html">Tutorials</a>
