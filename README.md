@@ -9,6 +9,8 @@ test your Scala and Java code, with any build tool that speaks BSP.
 🚀 **[Getting started](https://sake92.github.io/basamake/tutorials/getting-started.html)** ·
 🧩 **[VS Code extension](https://github.com/sake92/basamake-vscode)**
 
+![A tour of Basamake in VS Code: hover, go to definition, a quick fix, code completion, running an app and its tests](docs/static/images/demo.gif)
+
 ## Features
 
 **Navigate** Scala and Java code
@@ -31,6 +33,14 @@ sbt, Mill, Scala CLI and [deder](https://github.com/sake92/deder), even several 
 Build servers start only when they are needed, and indexes of dependencies are kept between sessions.
 
 Not supported yet: rename refactoring and debugging.
+
+## Screenshots
+
+| | |
+|---|---|
+| **Run** an app<br>![Run button above a main method, with the output in the terminal](docs/static/images/run.png) | **Test** a suite, or a single test<br>![Test buttons above a suite and its tests, with the results in the terminal](docs/static/images/test.png) |
+| **Hover** for types and documentation<br>![Signature and Scaladoc of a method](docs/static/images/hover.png) | **Quick fixes**<br>![Quick fix that implements missing members](docs/static/images/quick-fix.png) |
+| **Implementations** and overridden members<br>![Lenses above a trait and its subclasses](docs/static/images/implementations.png) | **Doctor** shows if your setup works<br>![Basamake Doctor page](docs/static/images/doctor.png) |
 
 ## Quick start
 

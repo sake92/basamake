@@ -10,6 +10,8 @@ compile if needed, and run the whole suite in a terminal. If nothing has changed
 last test run of the module,
 [it starts right away](/how-tos/run-an-app.html#when-it-compiles).
 
+![Test buttons above a suite and its tests, with the results in the terminal](/images/test.png)
+
 These test frameworks are supported: munit, ScalaTest, utest, ZIO Test, weaver, specs2,
 ScalaCheck and JUnit.
 

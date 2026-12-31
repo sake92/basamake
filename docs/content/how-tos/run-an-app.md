@@ -9,6 +9,8 @@ In VS Code, Basamake shows **▶ Run** above every main class in Scala and Java
 files. Click it to save your files, compile if needed, and start the app in a terminal,
 where you can type input and stop it with `Ctrl+C`.
 
+![Run button above a main method, with the output in the terminal](/images/run.png)
+
 Scala CLI scripts (`.sc` files) have it at the top of the file.
 
 If the same file belongs to several JVM build targets, for example two Scala
