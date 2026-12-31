@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+ <head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Check your setup with Basamake Doctor in VS Code">
+  <title> Find out why something does not work | Basamake Documentation </title>
+  <link rel="shortcut icon" href="https://sake92.github.io/basamake/images/favicon.png" type="image/png">
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/a11y-dark.min.css" media="(prefers-color-scheme: dark)" rel="stylesheet">
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/a11y-light.min.css" media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.conditional.min.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://sake92.github.io/basamake/styles/default.css">
+  <link rel="stylesheet" href="https://sake92.github.io/basamake/styles/main.css">
+ </head>
+ <body>
+  <header class="pico container">
+   <nav aria-label="Main navigation">
+    <a href="https://sake92.github.io/basamake/">Basamake Documentation</a>
+    <div>
+     <a href="https://sake92.github.io/basamake/tutorials">Tutorials</a> <a href="https://sake92.github.io/basamake/how-tos">How-to Guides</a> <a href="https://sake92.github.io/basamake/reference">Reference</a> <a href="https://sake92.github.io/basamake/explanation">Explanation</a>
+    </div>
+    <form action="https://sake92.github.io/basamake/search/results.html" method="get" role="search">
+     <input name="q" type="search" placeholder="Search" aria-label="Search this site">
+    </form>
+   </nav>
+  </header>
+  <script>
+for (const link of document.querySelectorAll('body > header > nav > div > a')) {
+    const path = new URL(link.href).pathname.replace(/\/$/, '');
+    const current = window.location.pathname;
+    if (current === path || current.startsWith(path + '/')) link.setAttribute('aria-current', 'page');
+}
+</script>
+  <main class="pico container">
+   <div class="grid">
+    <div>
+     <details open>
+      <summary>On this page</summary>
+      <nav aria-label="Table of contents">
+       <ul>
+        <li><a href="#find-out-why-something-does-not-work">Find out why something does not work</a>
+         <ul>
+          <li><a href="#common-problems">Common problems</a></li>
+         </ul></li>
+       </ul>
+      </nav>
+     </details>
+    </div>
+    <div></div>
+    <div></div>
+   </div>
+   <h1 id="find-out-why-something-does-not-work">Find out why something does not work<a href="#find-out-why-something-does-not-work" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h1>
+   <p>In VS Code, run <strong>Basamake: Doctor</strong> from the Command Palette. It shows:</p>
+   <ul>
+    <li>the Java and Basamake server that are used, and whether the server is running</li>
+    <li>whether <code>.basamake/config.json</code> can be read</li>
+    <li>your build servers: connected, not started yet, disabled, or failed and why</li>
+    <li>for each module, its Scala version, whether hover and completion work, and whether navigation uses compiler output or only the parsed sources</li>
+   </ul>
+   <p>The page updates itself while it is open. Use its buttons to restart Basamake, to start or restart a build server, and to open the log, the configuration and the settings.</p>
+   <h2 id="common-problems">Common problems<a href="#common-problems" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
+   <table>
+    <thead>
+     <tr>
+      <th>Doctor says</th>
+      <th>What to do</th>
+     </tr>
+    </thead>
+    <tbody>
+     <tr>
+      <td>No build servers</td>
+      <td><a href="https://sake92.github.io/basamake/how-tos/install-and-configure-bsp.html">Set up BSP</a> for your build tool.</td>
+     </tr>
+     <tr>
+      <td>Not running</td>
+      <td>Open a source file of that build, or press <strong>Start</strong>.</td>
+     </tr>
+     <tr>
+      <td>Failed</td>
+      <td>Read the reason below it, fix it in your build, and press <strong>Restart</strong>.</td>
+     </tr>
+     <tr>
+      <td>Navigation from parsed sources</td>
+      <td>Compile the module, with SemanticDB enabled in your build tool.</td>
+     </tr>
+     <tr>
+      <td>No compiler for a Scala version</td>
+      <td>Hover and completion need a Scala version with a published <a href="https://sake92.github.io/basamake/explanation/navigation-and-indexing.html#availability">presentation compiler</a>.</td>
+     </tr>
+    </tbody>
+   </table>
+  </main>
+  <footer class="pico container">Basamake Documentation | Basamake LSP Documentation</footer>
+ </body>
+</html>
