@@ -49,6 +49,8 @@ class BspConnection (
   @volatile private var alive = false
   /** A closed connection is terminal: late LSP/watcher work must not respawn it. */
   @volatile private var closed = false
+  /** Why the last attempt to connect failed; None once it is retried. */
+  @volatile private var connectFailure: Option[String] = None
   @volatile private var inverseSourcesUnsupported = false
 
 
@@ -146,6 +148,7 @@ class BspConnection (
       if (alive) return           // re-check after lock acquire
       if (spawning) return        // another thread started spawn between our check and lock
       spawning = true
+      connectFailure = None
       try {
         events.onConnectionStarted(spec)
         spawnAndHandshake()
@@ -170,6 +173,7 @@ class BspConnection (
         case e: Exception =>
           pendingCompileTargetIds.clear()   // discard queued work
           pendingCompileUris.clear()
+          connectFailure = Some(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
           events.onConnectionFailed(spec, e.getMessage)
           throw e
       } finally {
@@ -706,20 +710,50 @@ class BspConnection (
     * Scala version and classpath. */
   def scalaPresentationTargetFor(uri: String): Option[ScalaPresentationTarget] = {
     if (!alive) return None
-    BspConnection.targetIdsForUri(uri, sourceDirsByTarget).iterator.flatMap { tid =>
-      for {
-        scalaVersion <- scalaVersionByTarget.get(tid)
-        item <- scalacOptionsByTarget.get(tid)
-      } yield ScalaPresentationTarget(
-        id = tid.getUri,
-        scalaVersion = scalaVersion,
-        classpath = BspConnection.classpathOf(item),
-        options = Option(item.getOptions).toList.flatMap(_.asScala),
-        sourcePaths = sourceDirsByTarget.getOrElse(tid, Nil).flatMap(BspConnection.toPath),
-        dependencySources = dependencySourcesByTarget.getOrElse(tid, Nil)
-      )
-    }.toSeq.headOption
+    BspConnection.targetIdsForUri(uri, sourceDirsByTarget).iterator.flatMap(presentationTarget).nextOption
   }
+
+  private def presentationTarget(tid: BuildTargetIdentifier): Option[ScalaPresentationTarget] =
+    for {
+      scalaVersion <- scalaVersionByTarget.get(tid)
+      item <- scalacOptionsByTarget.get(tid)
+    } yield ScalaPresentationTarget(
+      id = tid.getUri,
+      scalaVersion = scalaVersion,
+      classpath = BspConnection.classpathOf(item),
+      options = Option(item.getOptions).toList.flatMap(_.asScala),
+      sourcePaths = sourceDirsByTarget.getOrElse(tid, Nil).flatMap(BspConnection.toPath),
+      dependencySources = dependencySourcesByTarget.getOrElse(tid, Nil)
+    )
+
+  def state: BuildServerState =
+    if (alive) BuildServerState.Connected
+    else if (spawning) BuildServerState.Starting
+    else connectFailure.fold(BuildServerState.NotRunning)(BuildServerState.Failed(_))
+
+  /** Starts the build server, after stopping it if it runs. Throws when it does not start. */
+  def restart(): Unit = {
+    spawnLock.lock() // also waits for a start in progress
+    try {
+      killTree()
+      alive = false
+      forgetRunningCompiles()
+    } finally { spawnLock.unlock() }
+    ensureConnected()
+  }
+
+  /** The modules of a connected build server; no RPC. */
+  def moduleStatuses: List[ModuleStatus] =
+    if (!alive) Nil
+    else targetsById.toList.map { (tid, target) =>
+      ModuleStatus(
+        name = displayNameOf(tid).getOrElse(tid.getUri),
+        languages = Option(target.getLanguageIds).toList.flatMap(_.asScala),
+        scalaVersion = scalaVersionByTarget.get(tid),
+        presentationTarget = presentationTarget(tid),
+        hasSemanticdb = semanticdbDirByTarget.get(tid).exists(dir => os.isDir(dir / "META-INF" / "semanticdb"))
+      )
+    }.sortBy(_.name)
 
   /** Writes .basamake/bsp/<name>_<hash>/data.json with target metadata
     * (source dirs + semanticdb dirs) for fast WorkspaceIndex startup.

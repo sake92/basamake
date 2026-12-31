@@ -139,6 +139,46 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
+  test("doctor: build server not running → connected, with its modules; restart; a failure and its reason") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-doctor")
+    val client = LspTestClient.start(root, reconnectGraceMs = 500)
+    def server() = client.doctor().getAsJsonArray("buildServers").get(0).getAsJsonObject
+    try {
+      client.initialize()
+      assertEquals(server().get("state").getAsString, "notRunning")
+      assertEquals(server().get("bspFile").getAsString, ".bsp/scala-cli.json")
+
+      client.open("Main.scala")
+      client.awaitCompileSucceeded(ColdStartTimeoutSec)
+      val connected = client.awaitUntil(30, pollMs = 200)(server())(_.get("state").getAsString == "connected")
+      val modules = connected.getAsJsonArray("modules").asScala.toList.map(_.getAsJsonObject)
+      assert(modules.nonEmpty)
+      modules.foreach { module =>
+        assertEquals(module.get("scalaVersion").getAsString, "3.3.6")
+        assert(!module.has("compilerProblem") || module.get("compilerProblem").isJsonNull, module.toString)
+      }
+      client.awaitUntil(30, pollMs = 200)(server())(
+        _.getAsJsonArray("modules").asScala.exists(_.getAsJsonObject.get("preciseNavigation").getAsBoolean))
+
+      def buildServerPids() = java.lang.ProcessHandle.current().children().iterator().asScala.map(_.pid).toSet
+      val before = buildServerPids()
+      assertEquals(client.restartBuildServer(".bsp/scala-cli.json"), Right(()))
+      assertEquals(server().get("state").getAsString, "connected")
+      assert(buildServerPids().intersect(before).isEmpty, "the old process is gone")
+      assert(client.restartBuildServer(".bsp/other.json").isLeft)
+
+      os.write.over(root / ".bsp" / "scala-cli.json",
+        """{"name": "scala-cli", "argv": ["sh", "-c", "echo disk full >&2; exit 1"], "version": "1", "bspVersion": "2.1.0", "languages": ["scala"]}""")
+      client.awaitUntil(30, pollMs = 200)(server())(_.get("state").getAsString == "notRunning")
+      assert(client.restartBuildServer(".bsp/scala-cli.json").left.exists(_.contains("disk full")))
+      assertEquals(server().get("state").getAsString, "failed")
+      assert(server().get("problem").getAsString.contains("disk full"), server().toString)
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
   test("open → BSP → compile → error → fix → recompile → clear → definition") {
     val root = BspProjectFixture.prepare("errors", "lsp-e2e-errors")
     val client = LspTestClient.start(root)

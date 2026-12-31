@@ -142,11 +142,13 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     parentLensesEnabled = ParentLenses.isSupportedBy(params)
     if (launchLensesEnabled || inheritanceLensesEnabled) capabilities.setCodeLensProvider(new CodeLensOptions(false))
     val commands = List(
+      Some(Doctor.Command),
+      Some(Doctor.RestartBuildServerCommand),
       Option.when(runCommandsEnabled)(RunLenses.ResolveRunCommand),
       Option.when(testCommandsEnabled)(TestLenses.ResolveTestCommand),
       Option.when(parentLensesEnabled)(ParentLenses.ResolveParentCommand)
     ).flatten
-    if (commands.nonEmpty) capabilities.setExecuteCommandProvider(new ExecuteCommandOptions(commands.asJava))
+    capabilities.setExecuteCommandProvider(new ExecuteCommandOptions(commands.asJava))
     if (RunLenses.canRefresh(params)) refreshCodeLenses = () => client.foreach(_.refreshCodeLenses())
     // Progress needs the client's window/workDoneProgress/create handler, which
     // vscode-languageclient registers only AFTER the initialize handshake completes
@@ -670,6 +672,9 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
           TestLenses.parseArguments(params).flatMap(bspManager.resolveTest).map(RunLenses.toJson)
         case ParentLenses.ResolveParentCommand =>
           ParentLenses.parseArguments(params).flatMap(resolveParent)
+        case Doctor.Command => Right(Doctor.toJson(doctorReport()))
+        case Doctor.RestartBuildServerCommand =>
+          RunLenses.argument(params, "bspFile").flatMap(bspManager.restartBuildServer).map(_ => null)
         case other => Left(s"Unknown command: $other")
       }
       result match {
@@ -678,6 +683,22 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
           throw new ResponseErrorException(new ResponseError(ResponseErrorCode.RequestFailed, message, null))
       }
     }, navigationExecutor)
+
+  private def doctorReport(): DoctorReport = {
+    val servers = bspManager.buildServerStatuses
+    // in parallel, since the compiler of a Scala version may have to be downloaded
+    val problems = servers.flatMap(_.modules).flatMap(_.presentationTarget).map { target =>
+      target.id -> CompletableFuture.supplyAsync(() => presentationHover.problemOf(target), navigationExecutor)
+        .completeOnTimeout(Some(s"the compiler for Scala ${target.scalaVersion} is still being downloaded"), 20, java.util.concurrent.TimeUnit.SECONDS)
+    }.toMap
+    DoctorReport(
+      java = Doctor.java(),
+      workspace = workspacePath.toString,
+      configProblem = BasamakeConfig.problem(workspacePath),
+      indexed = workspaceIndexingDone.get(),
+      buildServers = servers.map(Doctor.buildServer(_, target => problems(target.id).get()))
+    )
+  }
 
   private def resolveParent(uri: String, symbol: String): Either[String, Location] =
     workspaceIndex.getSymbol(symbol, bspManager.dependencySourcesFor(uri))

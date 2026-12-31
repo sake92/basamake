@@ -423,6 +423,28 @@ class BspManager (
   }
 
   /** Exact live compiler inputs for the build target owning `uri`. */
+  /** Starts or restarts the build server of a [[BuildServerStatus.bspFile]]. */
+  def restartBuildServer(bspFile: String): Either[String, Unit] =
+    connections.values().asScala.find(conn => relativeBspPath(conn.spec.path) == bspFile) match {
+      case None => Left(s"No enabled build server for $bspFile")
+      case Some(conn) =>
+        try Right(conn.restart())
+        catch { case e: Exception => Left(s"Failed to start ${conn.spec.content.name}: ${e.getMessage}") }
+    }
+
+  /** All BSP configurations of the workspace. Starts nothing. */
+  def buildServerStatuses: List[BuildServerStatus] = {
+    stateLock.lock()
+    val bspFiles = try knownBspFiles finally stateLock.unlock()
+    bspFiles.toList.sorted.map { file =>
+      val bspFile = relativeBspPath(file)
+      Option(connections.get(BspConnectionId(file.toString))) match {
+        case Some(conn) => BuildServerStatus(conn.spec.content.name, bspFile, conn.state, savedAutoCompile(conn), conn.moduleStatuses)
+        case None       => BuildServerStatus(file.baseName, bspFile, BuildServerState.Disabled, None, Nil)
+      }
+    }
+  }
+
   def scalaPresentationTargetFor(uri: String): Option[ScalaPresentationTarget] =
     router.route(uri).flatMap(id => Option(connections.get(id))).flatMap(_.scalaPresentationTargetFor(uri))
 

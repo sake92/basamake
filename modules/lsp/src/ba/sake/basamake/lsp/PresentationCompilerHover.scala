@@ -5,6 +5,7 @@ import java.util.ServiceLoader
 import java.util.concurrent.{CompletableFuture, ConcurrentHashMap, TimeUnit}
 import scala.jdk.CollectionConverters.*
 import scala.jdk.OptionConverters.*
+import scala.util.chaining.*
 import com.typesafe.scalalogging.StrictLogging
 import coursierapi.{Dependency, Fetch}
 import org.eclipse.lsp4j.{CompletionList, Hover, SignatureHelp, TextEdit}
@@ -20,6 +21,10 @@ private[lsp] final class PresentationCompilerHover(
     symbolSearchFactory: (ScalaPresentationTarget, ClassLoader) => SymbolSearch = (_, _) => PresentationCompilerHover.EmptySymbolSearch
 ) extends StrictLogging {
   private val compilers = new ConcurrentHashMap[CompilerKey, LoadedCompiler]()
+  /** Scala versions whose compiler is known to be downloaded */
+  private val downloaded = ConcurrentHashMap.newKeySet[String]()
+  /** target id → why its last request failed */
+  private val failures = new ConcurrentHashMap[String, String]()
 
   def hover(
       target: ScalaPresentationTarget,
@@ -35,8 +40,10 @@ private[lsp] final class PresentationCompilerHover(
           .get(5, TimeUnit.SECONDS)
           .toScala
           .map(_.toLsp)
+          .tap(_ => failures.remove(target.id))
       } catch {
         case e: Throwable =>
+          failures.put(target.id, s"hover failed: ${describe(e)}")
           logger.debug(s"Presentation hover failed for ${target.id} (Scala ${target.scalaVersion})", e)
           None
       }
@@ -55,8 +62,10 @@ private[lsp] final class PresentationCompilerHover(
         Option(compilerFor(target).presentationCompiler
           .complete(new SourceOffsetParams(uri, text, offset))
           .get(5, TimeUnit.SECONDS))
+          .tap(_ => failures.remove(target.id))
       } catch {
         case e: Throwable =>
+          failures.put(target.id, s"completion failed: ${describe(e)}")
           logger.debug(s"Presentation completion failed for ${target.id} (Scala ${target.scalaVersion})", e)
           None
       }
@@ -76,9 +85,11 @@ private[lsp] final class PresentationCompilerHover(
         Option(compilerFor(target).presentationCompiler
           .signatureHelp(new SourceOffsetParams(uri, text, offset))
           .get(5, TimeUnit.SECONDS))
+          .tap(_ => failures.remove(target.id))
           .filterNot(_.getSignatures.isEmpty)
       } catch {
         case e: Throwable =>
+          failures.put(target.id, s"signature help failed: ${describe(e)}")
           logger.debug(s"Presentation signature help failed for ${target.id} (Scala ${target.scalaVersion})", e)
           None
       }
@@ -107,6 +118,32 @@ private[lsp] final class PresentationCompilerHover(
           logger.debug(s"Presentation edits failed for ${target.id} (Scala ${target.scalaVersion})", e)
           Nil
       }
+    }
+  }
+
+  /** Why hover, completion and the like do not work for the target; None when they should.
+    * Downloads the compiler if it is not there yet, but does not start it. */
+  def problemOf(target: ScalaPresentationTarget): Option[String] =
+    Option(failures.get(target.id)).orElse {
+      try {
+        if (!downloaded.contains(target.scalaVersion)) {
+          resolve(target)
+          downloaded.add(target.scalaVersion)
+        }
+        None
+      } catch {
+        case e: Exception => Some(s"no compiler for Scala ${target.scalaVersion}: ${describe(e)}")
+      }
+    }
+
+  private def describe(e: Throwable): String = {
+    val cause = e match {
+      case wrapped: java.util.concurrent.ExecutionException if wrapped.getCause != null => wrapped.getCause
+      case _                                                                            => e
+    }
+    cause match {
+      case _: java.util.concurrent.TimeoutException => "no answer in time"
+      case _ => Option(cause.getMessage).flatMap(_.linesIterator.find(!_.isBlank)).getOrElse(cause.getClass.getSimpleName)
     }
   }
 

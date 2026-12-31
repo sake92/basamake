@@ -181,6 +181,21 @@ final class LspTestClient private (
     proxy.getTextDocumentService.codeLens(new CodeLensParams(new TextDocumentIdentifier(uriOf(relPath))))
       .get(60, TimeUnit.SECONDS).asScala.toList
 
+  def doctor(): com.google.gson.JsonObject = {
+    val result = proxy.getWorkspaceService.executeCommand(new ExecuteCommandParams("basamake.doctor", java.util.List.of())).get(60, TimeUnit.SECONDS)
+    new com.google.gson.Gson().toJsonTree(result).getAsJsonObject
+  }
+
+  /** Left = error shown to the user. */
+  def restartBuildServer(bspFile: String): Either[String, Unit] = {
+    val argument = new com.google.gson.JsonObject()
+    argument.addProperty("bspFile", bspFile)
+    try {
+      proxy.getWorkspaceService.executeCommand(new ExecuteCommandParams("basamake.restartBuildServer", java.util.List.of(argument))).get(120, TimeUnit.SECONDS)
+      Right(())
+    } catch { case e: java.util.concurrent.ExecutionException => Left(e.getCause.getMessage) }
+  }
+
   def codeLensRefreshes: Int = client.codeLensRefreshes.get()
 
   /** What the editor does on a click on a parent lens. */

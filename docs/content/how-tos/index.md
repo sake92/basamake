@@ -11,4 +11,5 @@ pagination:
 - [Use the build tool only for compiling](/how-tos/build-tool-only-compiling.html)
 - [Run an app from the editor](/how-tos/run-an-app.html)
 - [Run tests from the editor](/how-tos/run-tests.html)
+- [Find out why something does not work](/how-tos/doctor.html)
 - [Format code](/how-tos/format-code.html)

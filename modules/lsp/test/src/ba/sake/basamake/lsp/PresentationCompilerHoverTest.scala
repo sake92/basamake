@@ -227,6 +227,15 @@ class PresentationCompilerHoverTest extends FunSuite {
     }
   }
 
+  test("a Scala version without a compiler is reported, a normal one is not") {
+    val hover = new PresentationCompilerHover(os.pwd)
+    try {
+      def problem(version: String) = hover.problemOf(ScalaPresentationTarget("t", version, List(scalaLibrary), Nil, Nil))
+      assertEquals(problem("3.7.4"), None)
+      assert(problem("3.7.99").exists(_.contains("3.7.99")), problem("3.7.99").toString)
+    } finally hover.shutdown()
+  }
+
   private def writeSourceJar(jar: os.Path, entry: String, content: String): Unit = {
     val zip = new ZipOutputStream(new FileOutputStream(jar.toIO))
     try {
