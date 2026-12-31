@@ -13,6 +13,8 @@ In VS Code, run **Basamake: Doctor** from the Command Palette. It shows:
 - for each module, its Scala version, whether hover and completion work, and whether navigation
   uses compiler output or only the parsed sources
 
+![Basamake Doctor with a connected Scala CLI build](/images/doctor.png)
+
 The page updates itself while it is open. Use its buttons to restart Basamake, to start, restart or stop a
 build server, and to open the log, the configuration and the settings.
 

@@ -155,3 +155,16 @@ table {
     box-shadow: var(--shadow-sm);
     overflow: hidden;
 }
+
+/* === screenshots and videos === */
+
+main img,
+main video {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 1.25rem auto;
+    border-radius: var(--pico-border-radius);
+    border: 1px solid var(--pico-muted-border-color);
+    box-shadow: var(--shadow-lg);
+}
