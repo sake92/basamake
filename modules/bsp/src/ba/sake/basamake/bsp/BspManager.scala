@@ -463,6 +463,7 @@ class BspManager (
   override def onTargetChanged(params: DidChangeBuildTarget, connId: BspConnectionId): Unit = {
     logger.debug(s"buildTargetDidChange: ${params.getChanges.size()} events")
     Option(connections.get(connId)).foreach { conn =>
+      conn.onBuildReloaded()
       conn.refreshDependencySources(BspConnection.changedTargetIds(params))
     }
   }

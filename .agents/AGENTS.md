@@ -94,7 +94,15 @@ There is no type inference in source-parse mode. A member selection resolves whe
 - Main classes come from BSP `scalaMainClasses`, cached per JVM target. It is asked only right after a compile, because sbt compiles in order to answer it. With `autoCompile=false` that means after external SemanticDB changes, and only if no source is newer than that output. `codeLens` itself makes no RPC
 - Two shortcuts avoid waiting for the whole handshake, which deder answers only after compiling all modules: `data.json` keeps the main classes for the next session, and with `autoCompile=true` `onHandshakeSources` compiles the modules of the open files and asks for their main classes as soon as targets and sources are known. `resolveRun` waits for a handshake in progress
 - `WorkspaceIndex.mainClassDefinition` only maps a reported class name to its line
-- `basamake.resolveRun` compiles the target (on the connection's compile thread, also with `autoCompile=false`), then asks `jvmRunEnvironment`. The editor starts the process itself, so it owns the terminal, stdin and Ctrl+C
+- `basamake.resolveRun` compiles the target (on the connection's compile thread, also with `autoCompile=false`), then asks `jvmRunEnvironment`, unless `LaunchCache` has settings that are still valid. The editor starts the process itself, so it owns the terminal, stdin and Ctrl+C
+
+### Running without a compile
+
+- `LaunchCache` saves the answer of `jvmRunEnvironment`/`jvmTestEnvironment` per target in `launch.json`, next to `data.json`, with a fingerprint (path, mtime, size) of the sources, resources and build files of the target and its dependencies. If it still matches, `resolve` needs no build server at all. A wrong match silently runs old code, so whatever is uncertain is not saved, or counts as changed
+- The fingerprint is taken before the compile, so an edit during it counts as a change. Targets and sources are asked again then, as modules can be added after the handshake
+- Nothing is saved when a build file is newer than the last (re)load of the build (`buildLoadedAt`): sbt keeps using the old build until it is reloaded
+- Folders named `target`/`out` are skipped only if they contain a class directory, as packages can have these names too
+- All compiles go through `BspConnection.compile`, so that a run can wait for a running one of the same modules
 
 ## Running test suites
 

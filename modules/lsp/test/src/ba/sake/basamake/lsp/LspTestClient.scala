@@ -236,8 +236,9 @@ final class LspTestClient private (
   /** BspManager.shutdown kills the whole process tree of this JVM — after
     * close(), no scala-cli BSP descendant may remain. Poll briefly: destroy +
     * OS reaping is asynchronous. Subsumes BspManagerShutdownTest's
-    * "no lingering descendant processes" test. */
-  private def assertNoScalaCliDescendants(): Unit = {
+    * "no lingering descendant processes" test.
+    * During a session it means that the build server was not needed. */
+  def assertNoScalaCliDescendants(): Unit = {
     def scalaCliDescendants(): Int =
       java.lang.ProcessHandle.current().descendants().iterator().asScala.count { p =>
         p.info().commandLine().orElse("").contains("scala-cli")

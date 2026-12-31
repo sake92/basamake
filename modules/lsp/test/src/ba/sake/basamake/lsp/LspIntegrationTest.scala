@@ -410,6 +410,38 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
+  test("run lens: after a restart, an unchanged app runs without the build server, an edited one is compiled") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-run-instant")
+    def session(body: LspTestClient => Unit): Unit = {
+      val client = LspTestClient.start(root)
+      try {
+        client.initialize(runCommands = true)
+        body(client)
+      } finally client.close()
+    }
+    def run(client: LspTestClient): String = {
+      val lens = client.awaitUntil(ColdStartTimeoutSec, pollMs = 200)(client.codeLenses("Main.scala"))(_.nonEmpty).head
+      val command = client.resolveRun(lens).fold(fail(_), identity)
+      val classpath = command.getAsJsonArray("classpath").asScala.map(_.getAsString).mkString(java.io.File.pathSeparator)
+      os.proc(command.get("java").getAsString, "-cp", classpath, command.get("mainClass").getAsString)
+        .call(cwd = os.Path(command.get("cwd").getAsString)).out.text().trim
+    }
+    try {
+      session { client =>
+        client.open("Main.scala")
+        assertEquals(run(client), "hello from utils\n5")
+      }
+      session { client =>
+        assertEquals(run(client), "hello from utils\n5")
+        client.assertNoScalaCliDescendants()
+
+        val utils = root / "Utils.scala"
+        os.write.over(utils, os.read(utils).replace("hello from utils", "hello again"))
+        assertEquals(run(client), "hello again\n5")
+      }
+    } finally BspProjectFixture.remove(root)
+  }
+
   test("test lens: compile → lens on each suite and test → resolved command really runs them, also failing ones") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-test")
     os.write(root / "deps.scala", "//> using test.dep org.scalameta::munit::1.0.4\n//> using test.dep org.scalatest::scalatest::3.2.19\n")

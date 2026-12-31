@@ -6,7 +6,9 @@ description: Run a test suite with one click in VS Code
 # Run tests from the editor
 
 In VS Code, Basamake shows **▶ Test** above every test suite. Click it to save your files,
-compile, and run the whole suite in a terminal.
+compile if needed, and run the whole suite in a terminal. If nothing has changed since the
+last test run of the module,
+[it starts right away](/how-tos/run-an-app.html#when-it-compiles).
 
 These test frameworks are supported: munit, ScalaTest, utest, ZIO Test, weaver, specs2,
 ScalaCheck and JUnit (with `junit-interface`).

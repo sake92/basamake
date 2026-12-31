@@ -74,6 +74,12 @@ class BspConnection (
   private val testSuitesByTarget = new ConcurrentHashMap[BuildTargetIdentifier, List[BspTestSuite]]()
   persistedTargets.filter(_.testSuites.nonEmpty).foreach(t => testSuitesByTarget.put(new BuildTargetIdentifier(t.id), t.testSuites))
 
+  private val launchCache = new LaunchCache(spec.workspaceRoot / ".basamake" / "bsp" / BspConnectionSpec.dirName(spec) / "launch.json")
+  /** When the build server last (re)loaded the build, as far as we know. */
+  @volatile private var buildLoadedAt = 0L
+  /** Compiles the build server is working on: their modules, and a future that ends with them. */
+  private val runningCompiles = ConcurrentHashMap.newKeySet[(Set[String], CompletableFuture[Unit])]()
+
   /** Set while the handshake is past its sources but not finished. */
   @volatile private var handshakeServer: Option[BuildServer & ScalaBuildServer] = None
   /** Files whose compile was requested before the connection was ready: they are compiled early, for their main classes and test suites. */
@@ -144,7 +150,12 @@ class BspConnection (
         events.onConnectionStarted(spec)
         spawnAndHandshake()
         // a killed predecessor may exit late — it must not mark its successor dead
-        process.foreach(p => p.onExit().thenRun(() => if (process.contains(p)) alive = false))
+        process.foreach(p => p.onExit().thenRun { () =>
+          if (process.contains(p)) {
+            alive = false
+            forgetRunningCompiles()
+          }
+        })
         alive = true
         events.onConnectionSucceeded(spec, sourceDirsByTarget.size)
         // Index catch-up: push ALL targets' semanticdb dirs to the index right after
@@ -252,14 +263,33 @@ class BspConnection (
     }
   }
 
+  /** Every compile goes through here, so that a run can wait for the ones that touch its class files. */
+  private def compile(server: BuildServer, targetIds: List[BuildTargetIdentifier]): CompletableFuture[CompileResult] = {
+    val running = (BspConnection.withDependencies(targetIds, targetsById).map(_.getUri), new CompletableFuture[Unit]())
+    runningCompiles.add(running)
+    val result =
+      try server.buildTargetCompile(new CompileParams(targetIds.asJava)).orTimeout(spec.compileTimeoutSec, TimeUnit.SECONDS)
+      catch { case e: Exception => CompletableFuture.failedFuture[CompileResult](e) }
+    result.whenComplete { (_, _) =>
+      runningCompiles.remove(running)
+      running._2.complete(())
+    }
+  }
+
+  /** A dead build server never answers. */
+  private def forgetRunningCompiles(): Unit =
+    runningCompiles.asScala.toList.foreach { running =>
+      runningCompiles.remove(running)
+      running._2.complete(())
+    }
+
   private def compileTargets(targetIds: List[BuildTargetIdentifier]): Unit = {
     if (!closed && autoCompile && targetIds.nonEmpty) {
       val startTime = System.currentTimeMillis()
       val idsStr = targetIds.map(_.getUri).mkString(", ")
       logger.info(s"Compile start: $idsStr")
       try {
-        val result = buildServer.get.buildTargetCompile(new CompileParams(targetIds.asJava))
-          .get(spec.compileTimeoutSec, TimeUnit.SECONDS)
+        val result = compile(buildServer.get, targetIds).get()
         val took = System.currentTimeMillis() - startTime
         logger.info(s"Compile finished: $idsStr — ${result.getStatusCode} in ${took}ms")
         if result.getStatusCode == StatusCode.OK || hasBestEffortFlag(targetIds) then
@@ -393,8 +423,7 @@ class BspConnection (
       val uris = earlyRunnableUris.asScala.toList.filter(earlyRunnableUris.remove)
       val targetIds = uris.flatMap(BspConnection.targetIdsForUri(_, sourceDirsByTarget)).distinct
       if (autoCompile && targetIds.nonEmpty) {
-        server.buildTargetCompile(new CompileParams(targetIds.asJava))
-          .orTimeout(spec.compileTimeoutSec, TimeUnit.SECONDS)
+        compile(server, targetIds)
           .whenComplete { (result, error) =>
             if (error != null) logger.debug(s"Compile during the handshake failed: ${error.getMessage}")
             else if (result.getStatusCode == StatusCode.OK) fetchRunnables(server, targetIds)
@@ -436,13 +465,13 @@ class BspConnection (
     }
   }
 
-  /** Compile `target` and ask the build server how to launch `mainClass` from it.
-    * Compiles even with autoCompile off: the user explicitly asked to run. Blocking.
-    * Left is a message for the user. */
+  /** How to launch `mainClass`: from the build server after compiling `target`, or as saved by an
+    * earlier run if nothing has changed since. Compiles even with autoCompile off: the user
+    * explicitly asked to run. Blocking. Left is a message for the user. */
   def resolveRun(target: BuildTargetIdentifier, mainClass: String): Either[String, RunCommand] =
-    resolve(target, mainClass, what = "apps", _.getJvmRunEnvironmentProvider)(
+    resolve(target, mainClass, kind = "run", what = "apps", _.getJvmRunEnvironmentProvider)(
       _.buildTargetJvmRunEnvironment(new JvmRunEnvironmentParams(List(target).asJava)).thenApply(_.getItems)
-    )(item => toRunCommand(item, mainClass))
+    ).map(_.command(mainClass))
 
   /** Same as [[resolveRun]], for a test suite reported by [[testSuitesFor]], or one of its
     * tests if it is also in [[singleTestSuitesFor]]. It runs in
@@ -451,25 +480,33 @@ class BspConnection (
     TestFrameworks.commandFor(testSuitesByTarget.getOrDefault(target, Nil), suite, test) match {
       case None => Left(s"Cannot run $suite: ${spec.content.name} does not report it as a test suite anymore.")
       case Some((launcher, arguments)) =>
-        resolve(target, suite, what = "tests", _.getJvmTestEnvironmentProvider)(
+        resolve(target, suite, kind = "test", what = "tests", _.getJvmTestEnvironmentProvider)(
           _.buildTargetJvmTestEnvironment(new JvmTestEnvironmentParams(List(target).asJava)).thenApply(_.getItems)
-        ) { item =>
-          val command = toRunCommand(item, launcher)
+        ).map { settings =>
+          val command = settings.command(launcher)
           val launcherJar = TestFrameworks.launcherJar(spec.workspaceRoot / ".basamake" / "test-launcher")
           command.copy(classpath = command.classpath :+ launcherJar, arguments = arguments)
         }
     }
 
   /** @param name what the user wants to run
-    * @param what its kind, for messages */
+    * @param kind "run" or "test", whose settings are saved separately
+    * @param what the same in plural, for messages */
   private def resolve(
       target: BuildTargetIdentifier,
       name: String,
+      kind: String,
       what: String,
       supported: BuildServerCapabilities => java.lang.Boolean
-  )(environments: JvmBuildServer => CompletableFuture[java.util.List[JvmEnvironmentItem]])(command: JvmEnvironmentItem => RunCommand): Either[String, RunCommand] = {
+  )(environments: JvmBuildServer => CompletableFuture[java.util.List[JvmEnvironmentItem]]): Either[String, LaunchSettings] = {
     val buildTool = spec.content.name
     try {
+      savedLaunch(target, kind) match {
+        case Some(settings) =>
+          logger.info(s"Running $name without a compile: nothing changed since the last run")
+          return Right(settings)
+        case None => ()
+      }
       poke()
       if (!alive) { // poke does not wait for a handshake started by someone else
         spawnLock.lock()
@@ -479,17 +516,21 @@ class BspConnection (
         case _ if !alive => Left(s"Not connected to $buildTool.")
         case Some(server: JvmBuildServer) if java.lang.Boolean.TRUE == supported(capabilities) =>
           // on the compile thread, so it never overlaps a compile triggered by a save
-          val compiled = compileExecutor.submit((() =>
-            buildServer.get.buildTargetCompile(new CompileParams(List(target).asJava)).get(spec.compileTimeoutSec, TimeUnit.SECONDS)
-          ): java.util.concurrent.Callable[CompileResult]).get()
+          val (inputs, compiled) = compileExecutor.submit((() => {
+            val inputs = launchInputs(buildServer.get, target).map(i => (i, LaunchCache.fingerprint(i)))
+            (inputs, compile(buildServer.get, List(target)).get())
+          }): java.util.concurrent.Callable[(Option[(LaunchInputs, String)], CompileResult)]).get()
           if (compiled.getStatusCode != StatusCode.OK) Left(s"Cannot run $name: compilation failed.")
           else {
             onAfterCompile(List(target))
             events.onTargetsCompiled(spec, List(target))
             val items = environments(server).get(spec.compileTimeoutSec, TimeUnit.SECONDS)
-            Option(items).toList.flatMap(_.asScala).find(_.getTarget == target)
-              .map(command)
-              .toRight(s"Cannot run $name: $buildTool returned no run settings for it.")
+            val settings = Option(items).toList.flatMap(_.asScala).find(_.getTarget == target).map(toLaunchSettings)
+            for {
+              s <- settings
+              (i, fingerprint) <- inputs
+            } saveLaunch(target, kind, s, i, fingerprint)
+            settings.toRight(s"Cannot run $name: $buildTool returned no run settings for it.")
           }
         case _ => Left(s"$buildTool does not support running $what from the editor.")
       }
@@ -501,13 +542,74 @@ class BspConnection (
     }
   }
 
-  private def toRunCommand(item: JvmEnvironmentItem, mainClass: String): RunCommand = {
+  /** Settings of an earlier run, if they are still valid. Waits for running compiles of the same
+    * modules, which may be rewriting the class files. */
+  private def savedLaunch(target: BuildTargetIdentifier, kind: String): Option[LaunchSettings] = {
+    def upToDate = launchCache.upToDate(target.getUri, kind, spec.content.argv)
+    upToDate.flatMap { saved =>
+      val overlapping = runningCompiles.asScala.toList.collect { case (modules, done) if saved.inputs.modules.exists(modules) => done }
+      if (overlapping.isEmpty) Some(saved)
+      else {
+        overlapping.foreach(_.get(spec.compileTimeoutSec, TimeUnit.SECONDS))
+        upToDate
+      }
+    }.map(_.settings)
+  }
+
+  private def saveLaunch(target: BuildTargetIdentifier, kind: String, settings: LaunchSettings, inputs: LaunchInputs, fingerprint: String): Unit = {
+    val unknownModules = classDirectoryByTarget.collect { case (tid, dir) if settings.classpath.contains(dir) => tid.getUri }.toSet -- inputs.modules
+    if (unknownModules.nonEmpty) logger.debug(s"Not saving how to launch ${target.getUri}, changes in $unknownModules would be missed")
+    // sbt keeps using the old build until it is reloaded, so these settings can be outdated
+    else if (LaunchCache.buildChangedSince(inputs, buildLoadedAt)) logger.debug(s"Not saving how to launch ${target.getUri}, the build has changed")
+    else launchCache.save(target.getUri, kind, settings, inputs, fingerprint)
+  }
+
+  private[bsp] def onBuildReloaded(): Unit = buildLoadedAt = System.currentTimeMillis()
+
+  /** Asks again instead of using the handshake's answers: modules can be added since.
+    * None when the build server doesn't tell, then nothing is saved. */
+  private def launchInputs(server: BuildServer, target: BuildTargetIdentifier): Option[LaunchInputs] = {
+    def await[T](response: CompletableFuture[T]): T = response.get(5, TimeUnit.SECONDS)
+    try {
+      val targets = BspConnection.targetsById(await(server.workspaceBuildTargets()))
+      if (!targets.contains(target)) None
+      else {
+        val modules = BspConnection.withDependencies(List(target), targets)
+        val ids = modules.toList.asJava
+        val sources = BspConnection.extractTargetSourceDirs(await(server.buildTargetSources(new SourcesParams(ids))))
+        val sourceDirs = sources.values.flatten.flatMap(BspConnection.toPath).toList.distinct
+        val resources =
+          if (java.lang.Boolean.TRUE == capabilities.getResourcesProvider)
+            Option(await(server.buildTargetResources(new ResourcesParams(ids))).getItems).toList.flatMap(_.asScala)
+              .flatMap(i => Option(i.getResources).toList.flatMap(_.asScala)).flatMap(BspConnection.toPath)
+          else Nil
+        val baseDirs = modules.toList.flatMap(targets.get).flatMap(t => Option(t.getBaseDirectory)).flatMap(BspConnection.toPath)
+        val buildDirs = (sourceDirs ++ baseDirs).flatMap { dir =>
+          Iterator.iterate(dir)(_ / os.up).takeWhile(_.startsWith(spec.workingDir))
+        }
+        Option.when(sourceDirs.nonEmpty)(LaunchInputs(
+          modules = modules.map(_.getUri).toList.sorted,
+          // deder reports no resources, and a missing folder can be added later
+          dirs = (sourceDirs ++ resources ++ sourceDirs.filter(d => d != spec.workingDir && d.startsWith(spec.workingDir)).map(_ / os.up / "resources")).distinct,
+          buildDirs = (spec.workingDir :: buildDirs).distinct,
+          buildTrees = List(spec.workingDir / "project", spec.workingDir / "mill-build"),
+          outputDirs = classDirectoryByTarget.values.toList.distinct,
+          buildServer = spec.content.argv
+        ))
+      }
+    } catch {
+      case e: Exception =>
+        logger.debug(s"Cannot tell what ${target.getUri} is made from: ${e.getMessage}")
+        None
+    }
+  }
+
+  private def toLaunchSettings(item: JvmEnvironmentItem): LaunchSettings = {
     // without a JDK from the build, use the one running this server
     val javaHome = targetsById.get(item.getTarget).flatMap(BspConnection.javaHomeOf)
       .getOrElse(os.Path(System.getProperty("java.home")))
-    RunCommand(
+    LaunchSettings(
       javaExecutable = (javaHome / "bin" / (if (scala.util.Properties.isWin) "java.exe" else "java")).toString,
-      mainClass = mainClass,
       classpath = Option(item.getClasspath).toList.flatMap(_.asScala).flatMap(BspConnection.toPath),
       jvmOptions = Option(item.getJvmOptions).toList.flatMap(_.asScala),
       workingDirectory = Option(item.getWorkingDirectory).flatMap(BspConnection.toPath).getOrElse(spec.workingDir),
@@ -536,6 +638,7 @@ class BspConnection (
   }
 
   private def spawnAndHandshake(): Unit = {
+    onBuildReloaded()
     val result = spawnFn()
     process = Some(result.process)
     buildServer = Some(result.buildServer)
@@ -695,8 +798,10 @@ class BspConnection (
     }
   }
 
-  private def killTree(): Unit =
+  private def killTree(): Unit = {
     process.foreach(p => if (p.isAlive) killTreeFn(p))
+    forgetRunningCompiles()
+  }
 
   private def tryGracefulShutdown(): Unit =
     buildServer.foreach { bs =>
@@ -947,6 +1052,17 @@ object BspConnection {
 
   private def targetsById(result: WorkspaceBuildTargetsResult): Map[BuildTargetIdentifier, BuildTarget] =
     Option(result.getTargets).toList.flatMap(_.asScala).map(t => t.getId -> t).toMap
+
+  /** `targetIds` and everything they depend on. */
+  private def withDependencies(targetIds: List[BuildTargetIdentifier], targets: Map[BuildTargetIdentifier, BuildTarget]): Set[BuildTargetIdentifier] = {
+    @scala.annotation.tailrec
+    def loop(remaining: List[BuildTargetIdentifier], found: Set[BuildTargetIdentifier]): Set[BuildTargetIdentifier] = remaining match {
+      case Nil => found
+      case tid :: rest if found(tid) => loop(rest, found)
+      case tid :: rest => loop(targets.get(tid).flatMap(t => Option(t.getDependencies)).toList.flatMap(_.asScala) ::: rest, found + tid)
+    }
+    loop(targetIds, Set.empty)
+  }
 
   private def dataOf(target: BuildTarget): Option[com.google.gson.JsonObject] =
     target.getData match {
