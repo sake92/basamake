@@ -66,7 +66,9 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
    <p>If Metals is installed, select <strong>Basamake</strong> when VS Code asks which language server to use for <code>.scala</code> and <code>.sbt</code> files.</p>
    <h2 id="auto-install-bsp-config">Auto install BSP config<a href="#auto-install-bsp-config" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>When you open a source file in a Deder, sbt, or Mill project that has no BSP configuration, Basamake asks whether it should run that build tool's BSP install command (<code>deder bsp install</code>, <code>sbt bspConfig</code>, or <code>mill mill.bsp.BSP/install</code>). Choose <strong>Import without compiling on change</strong> or <strong>Import and compile on change</strong>. Basamake creates the configuration and connects using that mode, without a second prompt.</p>
-   <p>Choose <strong>Do not offer again</strong> to disable the prompt for that build marker. The choice is stored in <code>offerInstallBlacklist</code>; remove the marker from that list to make Basamake ask again.</p>
+   <p>A Scala CLI project has no build file. Basamake recognizes it by <code>.sc</code> scripts and <code>//&gt; using</code> directives, and offers to run <code>scala-cli setup-ide .</code> in its folder.</p>
+   <p>A project inside of another build, for example an sbt project in a subfolder of a Deder project, gets its own offer when you open one of its files.</p>
+   <p>Choose <strong>Do not offer again</strong> to disable the prompt for that build marker (for Scala CLI, that folder). The choice is stored in <code>offerInstallBlacklist</code>; remove the marker from that list to make Basamake ask again.</p>
    <h2 id="manually-install-bsp-config">Manually install BSP config<a href="#manually-install-bsp-config" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>Run the command for the project's build tool from the project directory:</p>
    <table>

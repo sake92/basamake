@@ -153,7 +153,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
      <tr>
       <td><code>offerInstallBlacklist</code></td>
       <td><code>[]</code></td>
-      <td>Build-marker paths, relative to the workspace root, where the BSP-install offer was declined.</td>
+      <td>Build-marker paths (for Scala CLI, folders), relative to the workspace root, where the BSP-install offer was declined.</td>
      </tr>
     </tbody>
    </table>
@@ -177,7 +177,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
     <tbody>
      <tr>
       <td><code>.basamake/logs/basamake.log</code></td>
-      <td>Runtime logs.</td>
+      <td>Runtime logs. At 10 MB the file is renamed to <code>basamake-&lt;date&gt;_&lt;time&gt;.log</code>, kept for 7 days. All logs together take at most 100 MB.</td>
      </tr>
      <tr>
       <td><code>.basamake/data.json</code></td>

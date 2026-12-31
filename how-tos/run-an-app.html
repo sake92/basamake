@@ -59,9 +59,10 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
    </div>
    <h1 id="run-an-app-from-the-editor">Run an app from the editor<a href="#run-an-app-from-the-editor" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h1>
    <p>In VS Code, Basamake shows <strong>▶ Run</strong> above every main class in Scala and Java files. Click it to save your files, compile if needed, and start the app in a terminal, where you can type input and stop it with <code>Ctrl+C</code>.</p>
+   <p>Scala CLI scripts (<code>.sc</code> files) have it at the top of the file.</p>
    <p>If the same file belongs to several JVM build targets, for example two Scala versions, Basamake asks which one to run. Scala.js and Scala Native targets are not offered.</p>
    <h2 id="pass-program-arguments">Pass program arguments<a href="#pass-program-arguments" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
-   <p>Run <strong>Basamake: Run with Arguments...</strong> from the Command Palette, pick a main class of the current file, and type the arguments. Quote the ones with spaces: <code>--name "Ada Lovelace"</code>. Basamake suggests the same arguments the next time. <strong>▶ Run</strong> starts the app without arguments.</p>
+   <p>Click <strong>Run with args...</strong> next to <strong>▶ Run</strong>, or run <strong>Basamake: Run with Arguments...</strong> from the Command Palette, and type the arguments. Quote the ones with spaces: <code>--name "Ada Lovelace"</code>. Basamake suggests the same arguments the next time. <strong>▶ Run</strong> starts the app without arguments.</p>
    <h2 id="when-the-button-does-not-show-up">When the button does not show up<a href="#when-the-button-does-not-show-up" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>The build tool decides what is a main class, so the button appears only after the file's module has compiled successfully once. Basamake remembers it, so the next time you open the project the button is there right away. A new main class gets its button after the next successful compile.</p>
    <p>If you chose <strong>Don't compile on change</strong>, the button appears after your build tool compiles. Clicking it compiles if needed, even in this mode.</p>
