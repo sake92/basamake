@@ -1,3 +1,5 @@
+<img src="docs/static/images/logo.svg" alt="Basamake logo" width="96">
+
 # Basamake
 
 A fast, lightweight Scala language server for everyday work: navigate, write, format, run and

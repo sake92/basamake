@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Basamake">
+  <path fill="#8C1410" stroke="#8C1410" stroke-width="1" stroke-linejoin="round" d="M108.8 240.0 L108.8 202.3 L147.2 180.1 L147.2 142.4 L185.6 120.2 L185.6 82.5 L224.0 60.4 L224.0 173.5 Z"/>
+  <path fill="#DE3423" stroke="#DE3423" stroke-width="1" stroke-linejoin="round" d="M32.0 195.6 L108.8 240.0 L108.8 202.3 L32.0 157.9 Z M70.4 135.8 L147.2 180.1 L147.2 142.4 L70.4 98.1 Z M108.8 75.9 L185.6 120.2 L185.6 82.5 L108.8 38.2 Z"/>
+  <path fill="#FF6A55" stroke="#FF6A55" stroke-width="1" stroke-linejoin="round" d="M32.0 157.9 L108.8 202.3 L147.2 180.1 L70.4 135.8 Z M70.4 98.1 L147.2 142.4 L185.6 120.2 L108.8 75.9 Z M108.8 38.2 L185.6 82.5 L224.0 60.4 L147.2 16.0 Z"/>
+</svg>
