@@ -1,5 +1,6 @@
 package ba.sake.basamake.testlauncher;
 
+import java.io.PrintStream;
 import java.lang.reflect.InvocationTargetException;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -85,6 +86,8 @@ public final class TestLauncher {
       }
       if (fingerprint instanceof AnnotatedFingerprint) {
         AnnotatedFingerprint f = (AnnotatedFingerprint) fingerprint;
+        // JUnit 5's adapter names no real annotation, as it looks for the tests itself
+        if (f.annotationName().equals(f.getClass().getName())) return true;
         Class<?> suiteClass = suiteClass(suite, f.isModule(), loader);
         return suiteClass != null && isAnnotated(suiteClass, f.annotationName());
       }
@@ -117,11 +120,14 @@ public final class TestLauncher {
   }
 
   private static final class ConsoleLogger implements Logger {
+    /** The original: JUnit 5's adapter replaces System.out while a test runs, and logs what is printed there. */
+    private final PrintStream out = System.out;
+
     @Override public boolean ansiCodesSupported() { return System.getenv("NO_COLOR") == null; }
-    @Override public void error(String msg) { System.out.println(msg); }
-    @Override public void warn(String msg) { System.out.println(msg); }
-    @Override public void info(String msg) { System.out.println(msg); }
+    @Override public void error(String msg) { out.println(msg); }
+    @Override public void warn(String msg) { out.println(msg); }
+    @Override public void info(String msg) { out.println(msg); }
     @Override public void debug(String msg) {}
-    @Override public void trace(Throwable t) { t.printStackTrace(System.out); }
+    @Override public void trace(Throwable t) { t.printStackTrace(out); }
   }
 }

@@ -32,7 +32,10 @@ private[basamake] object TestFrameworks {
     "scalacheck"         -> TestFramework("org.scalacheck.ScalaCheckFramework"),
     JUnit                -> TestFramework("com.novocode.junit.JUnitFramework", List("-v"), // v: also list passed tests
       // a regex; parameterized tests have a suffix such as [0]
-      singleTest = Some((_, test) => List(s"--tests=${java.util.regex.Pattern.quote(test)}(\\[.*)?")))
+      singleTest = Some((_, test) => List(s"--tests=${java.util.regex.Pattern.quote(test)}(\\[.*)?"))),
+    // JUnit 5 and newer. Patterns for the class and its method: `--tests=` lets all parameterized tests through
+    "jupiter"            -> TestFramework("com.github.sbt.junit.jupiter.api.JupiterFramework",
+      singleTest = Some((suite, test) => List(suite, s"$suite.$test(*")))
   )
 
   def isSupported(suite: BspTestSuite): Boolean = frameworks.contains(normalized(suite.framework))

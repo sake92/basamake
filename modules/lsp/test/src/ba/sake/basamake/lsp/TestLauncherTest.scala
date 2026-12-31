@@ -19,6 +19,8 @@ class TestLauncherTest extends FunSuite {
       |//> using test.dep org.specs2::specs2-core::5.5.8
       |//> using test.dep org.scalacheck::scalacheck::1.18.1
       |//> using test.dep com.github.sbt:junit-interface:0.13.3
+      |//> using test.dep com.github.sbt.junit:jupiter-interface:0.15.1
+      |//> using test.dep org.junit.jupiter:junit-jupiter-params:5.13.4
       |package demo
       |class MunitGood extends munit.FunSuite { test("good") {} }
       |class MunitBad extends munit.FunSuite { test("good") {}; test("bad") { assertEquals(1, 2) } }
@@ -36,9 +38,19 @@ class TestLauncherTest extends FunSuite {
       |object ScalaCheckBad extends org.scalacheck.Properties("p") { property("good") = org.scalacheck.Prop.forAll((i: Int) => i == i); property("bad") = org.scalacheck.Prop.forAll((i: Int) => i != i) }
       |class JUnitGood { @org.junit.Test def good(): Unit = () }
       |class JUnitBad { @org.junit.Test def good(): Unit = (); @org.junit.Test def bad(): Unit = org.junit.Assert.assertEquals(1, 2) }
+      |class JupiterGood { @org.junit.jupiter.api.Test def good(): Unit = () }
+      |class JupiterBad { @org.junit.jupiter.api.Test def good(): Unit = (); @org.junit.jupiter.api.Test def bad(): Unit = org.junit.jupiter.api.Assertions.assertEquals(1, 2) }
       |class MunitMany extends munit.FunSuite { test("a (b), c") { println("ran-1") }; test("a (b), c d") { println("ran-2") }; test("$x.y") { println("ran-3") } }
       |class ScalaTestMany extends org.scalatest.funsuite.AnyFunSuite { test("a (b), c") { println("ran-1") }; test("a (b), c d") { println("ran-2") }; test("$x.y") { println("ran-3") } }
       |class JUnitMany { @org.junit.Test def a(): Unit = println("ran-1"); @org.junit.Test def ab(): Unit = println("ran-2"); @org.junit.Test def x$y(): Unit = println("ran-3") }
+      |class JupiterMany {
+      |  import org.junit.jupiter.api.Test
+      |  import org.junit.jupiter.params.ParameterizedTest
+      |  import org.junit.jupiter.params.provider.ValueSource
+      |  @Test def a(): Unit = println("ran-1")
+      |  @Test def ab(): Unit = println("ran-2")
+      |  @ParameterizedTest @ValueSource(ints = Array(3, 4)) def p(i: Int): Unit = println(s"ran-$i")
+      |}
       |""".stripMargin
 
   private lazy val root = RepoRoot.path / "tmp" / s"test-launcher-${System.currentTimeMillis()}"
@@ -62,7 +74,7 @@ class TestLauncherTest extends FunSuite {
   }
 
   for ((framework, name) <- List("munit" -> "Munit", "ScalaTest" -> "ScalaTest", "utest" -> "Utest", "\u001b[4mZIO Test\u001b[0m" -> "Zio",
-      "weaver-cats-effect" -> "Weaver", "specs2" -> "Specs2", "ScalaCheck" -> "ScalaCheck", "JUnit" -> "JUnit"))
+      "weaver-cats-effect" -> "Weaver", "specs2" -> "Specs2", "ScalaCheck" -> "ScalaCheck", "JUnit" -> "JUnit", "Jupiter" -> "Jupiter"))
     test(s"$name: tests are listed by name and a failure sets the exit code") {
       val good = run(framework, s"demo.${name}Good")
       assertEquals(good.exitCode, 0, good.out.text())
@@ -80,6 +92,14 @@ class TestLauncherTest extends FunSuite {
         assertEquals("ran-\\d".r.findAllIn(res.out.text()).toList, List(expected), res.out.text())
       }
     }
+
+  test("JUnit 5: a parameterized test runs with all its values, and only when selected") {
+    for ((test, expected) <- List("a" -> List("ran-1"), "p" -> List("ran-3", "ran-4"))) {
+      val res = run("Jupiter", "demo.JupiterMany", test = Some(test))
+      assertEquals(res.exitCode, 0, res.out.text())
+      assertEquals("ran-\\d".r.findAllIn(res.out.text()).toList, expected, res.out.text())
+    }
+  }
 
   test("works without the test-interface on the project's classpath") {
     val res = run("ScalaTest", "demo.ScalaTestGood", classpath.filterNot(_.contains("-interface")))

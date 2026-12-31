@@ -44,7 +44,8 @@ class TestCasesTest extends FunSuite {
       |  @org.junit.Test
       |  def two(): Unit = ()
       |  @Before def setup(): Unit = ()
-      |}""")(("S", "one", 1), ("S", "two", 3))
+      |  @ParameterizedTest @ValueSource(ints = Array(1, 2)) def three(i: Int): Unit = ()
+      |}""")(("S", "one", 1), ("S", "two", 3), ("S", "three", 5))
     check("A.java", """package a;
       |class J {
       |  @Test

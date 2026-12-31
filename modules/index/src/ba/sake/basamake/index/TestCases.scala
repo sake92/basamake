@@ -82,5 +82,8 @@ object TestCases {
     }
   }
 
-  private def isTest(annotation: String): Boolean = annotation == "Test" || annotation.endsWith(".Test")
+  /** All but the first are JUnit 5's. */
+  private val TestAnnotations = Set("Test", "ParameterizedTest", "RepeatedTest", "TestFactory")
+
+  private def isTest(annotation: String): Boolean = TestAnnotations(annotation.split('.').last)
 }

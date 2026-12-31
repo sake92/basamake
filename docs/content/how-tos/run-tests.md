@@ -11,11 +11,14 @@ last test run of the module,
 [it starts right away](/how-tos/run-an-app.html#when-it-compiles).
 
 These test frameworks are supported: munit, ScalaTest, utest, ZIO Test, weaver, specs2,
-ScalaCheck and JUnit (with `junit-interface`).
+ScalaCheck and JUnit.
+
+JUnit needs the adapter that build tools use on the test classpath: `junit-interface` for JUnit 4, or
+`com.github.sbt.junit:jupiter-interface` for JUnit 5 and newer.
 
 For munit, JUnit and ScalaTest suites with `test("...")`, every test has its own **▶ Test**
 button too. It is missing for tests whose name is computed, such as `test(s"case $i")`, and for
-tests inherited from another class.
+tests inherited from another class or in a nested one.
 
 If the same file belongs to several JVM build targets, Basamake asks which one to use.
 
