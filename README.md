@@ -21,7 +21,7 @@ test your Scala and Java code, with any build tool that speaks BSP.
 **Build and run**
 - compile errors and warnings from your build tool
 - ▶ Run for main classes
-- ▶ Test for munit, ScalaTest, utest, ZIO Test, weaver, specs2, ScalaCheck and JUnit 4
+- ▶ Test for munit, ScalaTest, utest, ZIO Test, weaver, specs2, ScalaCheck and JUnit
 
 It works with [BSP](https://build-server-protocol.github.io/) build tools such as
 sbt, Mill, Scala CLI and [deder](https://github.com/sake92/deder), even several in one workspace.

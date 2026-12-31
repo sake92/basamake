@@ -9,7 +9,7 @@ In VS Code, Basamake shows **▶ Test** above every test suite. Click it to save
 compile, and run the whole suite in a terminal.
 
 These test frameworks are supported: munit, ScalaTest, utest, ZIO Test, weaver, specs2,
-ScalaCheck and JUnit 4 (with `junit-interface`).
+ScalaCheck and JUnit (with `junit-interface`).
 
 For munit, JUnit and ScalaTest suites with `test("...")`, every test has its own **▶ Test**
 button too. It is missing for tests whose name is computed, such as `test(s"case $i")`, and for
