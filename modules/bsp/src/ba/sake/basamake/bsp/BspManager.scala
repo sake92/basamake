@@ -58,6 +58,7 @@ class BspManager (
       catch { case e: Exception => logger.error(s"Failed to process .bsp changes: ${e.getMessage}", e) }
     },
     onConfigChanged = () => {
+      reportConfigProblem()
       stateLock.lock()
       try {
         configState = BasamakeConfig.load(workspaceRoot)
@@ -108,6 +109,7 @@ class BspManager (
       try depsSymbolTable.registerTarget(s"warm-$i:$srcRoot", deps)
       catch { case e: Exception => logger.warn(s"registerTarget failed for $srcRoot: ${e.getMessage}", e) }
     }
+    reportConfigProblem()
     val discovered = BspDiscovery.discover(workspaceRoot, watchFilter.engine)
     configState = BasamakeConfig.ensureBspDefaults(workspaceRoot, discovered.map(_.path).map(relativeBspPath))
     knownBspFiles = discovered.map(_.path).toSet
@@ -116,6 +118,11 @@ class BspManager (
     refreshSemanticdbWatches()
     bspWatcher.start()
   }
+
+  private def reportConfigProblem(): Unit =
+    for (problem <- BasamakeConfig.problem(workspaceRoot); c <- client)
+      c.showMessage(new org.eclipse.lsp4j.MessageParams(org.eclipse.lsp4j.MessageType.Error,
+        s"Basamake cannot read .basamake/config.json and uses the default settings: $problem"))
 
   // ---- poke: the one entry point from LSP handlers ----
   // makes sure BSP connection is alive, respawns if needed, and (when requested)
@@ -654,7 +661,7 @@ class BspManager (
       catch { case _: Exception => spec.path.toString }
     configState.bspOverrides.find(_.bspFile == relPath) match {
       case Some(ov) =>
-        if (ov.enabled) {
+        if (ov.isEnabled) {
           val merged = spec.copy(
             compileTimeoutSec = ov.compileTimeoutSec.getOrElse(spec.compileTimeoutSec),
             handshakeTimeoutSec = ov.handshakeTimeoutSec.getOrElse(spec.handshakeTimeoutSec),

@@ -77,7 +77,7 @@ object BasamakeConfig {
         val missing = bspFiles.distinct.sorted.filterNot(known)
           .map(bspFile => BspOverride(
             bspFile = bspFile,
-            enabled = true,
+            enabled = Some(true),
             compileTimeoutSec = Some(BspOverride.defaultCompileTimeoutSec),
             handshakeTimeoutSec = Some(BspOverride.defaultHandshakeTimeoutSec)
           ))
@@ -98,11 +98,21 @@ object BasamakeConfig {
         val raw = os.read(configPath)
         raw.parseJson[BasamakeConfig]
       catch case e: Exception =>
-        // a silently-ignored config is a debugging trap (e.g. tupson 0.20
-        // requires ALL fields — missing `enabled` used to fail silently)
+        // the user is told about it too, see `problem`
         com.typesafe.scalalogging.Logger("BasamakeConfig").warn(s"Failed to parse $configPath, using defaults: ${e}")
         BasamakeConfig()
     else BasamakeConfig()
+  }
+
+  /** Why the config file cannot be read, in which case [[load]] ignores all of it. */
+  def problem(workspaceRoot: os.Path): Option[String] = {
+    val configPath = workspaceRoot / ".basamake" / "config.json"
+    try {
+      if (os.isFile(configPath)) os.read(configPath).parseJson[BasamakeConfig]
+      None
+    } catch {
+      case e: Exception => Some(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+    }
   }
 
   /** Persist an explicit BSP-install dismissal for one build marker. Malformed
@@ -138,11 +148,13 @@ object BasamakeConfig {
 /** Per .bsp file override. bspFile is relative path from workspace root. */
 final case class BspOverride(
     bspFile: String,
-    enabled: Boolean = true,
+    enabled: Option[Boolean] = None,          // default true
     compileTimeoutSec: Option[Long] = None,   // default 600s (10 min)
     handshakeTimeoutSec: Option[Long] = None, // default 300s
     autoCompile: Option[Boolean] = None     // default false; unset = import mode not chosen yet
-) derives JsonRW
+) derives JsonRW {
+  def isEnabled: Boolean = enabled.getOrElse(true)
+}
 
 object BspOverride {
   val defaultAutoCompile: Boolean = false

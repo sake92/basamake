@@ -27,6 +27,24 @@ class BasamakeConfigTest extends FunSuite {
     assertEquals(cfg.debugSymbolTableDump, Some(true))
   }
 
+  test("load: an override without `enabled` is enabled, and the rest of the config counts") {
+    val proj = root / "without-enabled"
+    os.write(proj / ".basamake" / "config.json",
+      """{"bspOverrides": [{"bspFile": ".bsp/sbt.json", "handshakeTimeoutSec": 300}], "ignorePatterns": ["gen/"]}""",
+      createFolders = true)
+    val cfg = BasamakeConfig.load(proj)
+    assertEquals(cfg.bspOverrides.map(o => (o.isEnabled, o.handshakeTimeoutSec)), List((true, Some(300L))))
+    assertEquals(cfg.ignorePatterns, List("gen/"))
+    assertEquals(BasamakeConfig.problem(proj), None)
+  }
+
+  test("problem: names the field that cannot be read") {
+    val proj = root / "problem"
+    assertEquals(BasamakeConfig.problem(proj), None)
+    os.write(proj / ".basamake" / "config.json", """{"bspOverrides": [{"enabled": true}]}""", createFolders = true)
+    assert(BasamakeConfig.problem(proj).exists(_.contains("bspFile")), BasamakeConfig.problem(proj).toString)
+  }
+
   test("load: missing config file → defaults") {
     val proj = root / "empty"
     os.makeDir.all(proj)
@@ -62,16 +80,16 @@ class BasamakeConfigTest extends FunSuite {
     assertEquals(
       cfg.bspOverrides,
       List(
-        BspOverride(".bsp/mill.json", true, Some(600), Some(300), None),
-        BspOverride("app/.bsp/sbt.json", true, Some(600), Some(300), None)
+        BspOverride(".bsp/mill.json", Some(true), Some(600), Some(300), None),
+        BspOverride("app/.bsp/sbt.json", Some(true), Some(600), Some(300), None)
       )
     )
 
     os.write.over(proj / ".basamake" / "config.json",
       """{"bspOverrides":[{"bspFile":".bsp/mill.json","enabled":false,"compileTimeoutSec":42}],"ignorePatterns":["keep/"]}""")
     val updated = BasamakeConfig.ensureBspDefaults(proj, List(".bsp/mill.json", "app/.bsp/sbt.json"))
-    assertEquals(updated.bspOverrides.head, BspOverride(".bsp/mill.json", false, Some(42), None))
-    assertEquals(updated.bspOverrides(1), BspOverride("app/.bsp/sbt.json", true, Some(600), Some(300), None))
+    assertEquals(updated.bspOverrides.head, BspOverride(".bsp/mill.json", Some(false), Some(42), None))
+    assertEquals(updated.bspOverrides(1), BspOverride("app/.bsp/sbt.json", Some(true), Some(600), Some(300), None))
     assertEquals(updated.ignorePatterns, List("keep/"))
   }
 
@@ -84,7 +102,7 @@ class BasamakeConfigTest extends FunSuite {
     assert(BasamakeConfig.setBspAutoCompile(proj, ".bsp/fake.json", false))
     val updated = BasamakeConfig.load(proj)
     assertEquals(updated.ignorePatterns, List("keep/"))
-    assertEquals(updated.bspOverrides, List(BspOverride(".bsp/fake.json", true, Some(42), None, Some(false))))
+    assertEquals(updated.bspOverrides, List(BspOverride(".bsp/fake.json", Some(true), Some(42), None, Some(false))))
     os.write.over(path, "{broken")
     assert(!BasamakeConfig.setBspAutoCompile(proj, ".bsp/fake.json", true))
     assertEquals(os.read(path), "{broken")

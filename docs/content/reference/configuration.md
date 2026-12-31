@@ -21,6 +21,9 @@ Basamake uses the optional `.basamake/config.json` file in the workspace root.
 }
 ```
 
+All fields are optional, except for `bspFile` in `bspOverrides`. If Basamake cannot read
+the file, it shows you why and uses the default settings until you fix it.
+
 ## `bspOverrides`
 
 `bspOverrides` contains per-connection settings. Each entry is matched by its

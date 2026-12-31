@@ -23,7 +23,7 @@ object BspWarmStart extends StrictLogging {
         try {
           val data = os.read(f).parseJson[BspTargetData]
           val bspFile = workspaceRoot / os.RelPath(data.bspFile)
-          val enabled = overrides.find(_.bspFile == data.bspFile).forall(_.enabled)
+          val enabled = overrides.find(_.bspFile == data.bspFile).forall(_.isEnabled)
           if (os.isFile(bspFile) && enabled) data.targets.foreach { t =>
             roots = SemanticdbDirs(t.sourceRootDir, t.semanticdbDir) :: roots
             val deps = t.dependencySources.flatMap(s => try Some(os.Path(s)) catch { case _: Exception => None })

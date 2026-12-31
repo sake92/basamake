@@ -28,7 +28,8 @@ final class TestLanguageClient(buildServerLogs: () => String = () => "", reconne
     lock.notifyAll()
   }
   override def telemetryEvent(x: Any): Unit = ()
-  override def showMessage(p: MessageParams): Unit = ()
+  val shownMessages = new CopyOnWriteArrayList[MessageParams]()
+  override def showMessage(p: MessageParams): Unit = shownMessages.add(p)
   /** (method, options) */
   val registrations = new CopyOnWriteArrayList[(String, Object)]()
   override def registerCapability(p: RegistrationParams): CompletableFuture[Void] = {

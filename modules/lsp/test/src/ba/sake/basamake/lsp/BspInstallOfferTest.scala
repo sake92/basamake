@@ -2,6 +2,7 @@ package ba.sake.basamake.lsp
 
 import munit.FunSuite
 import java.util.concurrent.TimeUnit
+import scala.jdk.CollectionConverters.*
 import org.eclipse.lsp4j.{DidOpenTextDocumentParams, InitializeParams, TextDocumentItem}
 import ba.sake.basamake.config.BasamakeConfig
 
@@ -55,6 +56,30 @@ class BspInstallOfferTest extends FunSuite {
       assertEquals(BspBuildTool.Sbt.installCommand(root), List((root / "sbt").toString, "bspConfig"))
       assertEquals(BspBuildTool.Mill.installCommand(root), List((root / "mill").toString, "mill.bsp.BSP/install"))
     } finally os.remove.all(root)
+  }
+
+  test("a config that cannot be read is reported at startup and after each change") {
+    val root = fixture("broken-config")
+    val config = root / ".basamake" / "config.json"
+    os.write.over(config, """{"enableJdkIndexing":false,"bspOverrides":[{"enabled":true}]}""", createFolders = true)
+    val client = new TestLanguageClient
+    val server = new BasamakeLanguageServer(root)
+    try {
+      server.connect(client)
+      server.initialize(new InitializeParams()).get(10, TimeUnit.SECONDS)
+      def problems = client.shownMessages.asScala.toList.map(_.getMessage).filter(_.contains("config.json"))
+      assertEquals(problems.size, 1)
+      assert(problems.head.contains("bspFile"), problems.head)
+
+      def writeAndWait(text: String): Unit = { os.write.over(config, text); Thread.sleep(1500) }
+      writeAndWait("""{"enableJdkIndexing":false}""")
+      assertEquals(problems.size, 1, "a fixed config is fine")
+      writeAndWait("{broken")
+      assert(problems.size > 1, "the new mistake is reported")
+    } finally {
+      server.cleanup()
+      os.remove.all(root)
+    }
   }
 
   test("explicit dismissal persists and prevents later BSP-install offers") {
