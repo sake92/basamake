@@ -12,7 +12,8 @@ import ba.sake.basamake.bsp.BspConnectionId
 /** Forwards BSP compile task notifications to the LSP client as
   * `window/workDoneProgress` items — one token per BSP task id, grouped by the
   * owning BSP connection. VS Code renders these as a status-bar spinner while a
-  * build runs ("Compiling …").
+  * build runs ("Compiling …"). Also shows one while a build server starts, which
+  * can take minutes: its handshake may wait for a build import or a compile.
   *
   * Tokens are balanced by construction: taskStart begins, taskProgress reports,
   * taskFinish ends. If the BSP process dies mid-task (no finish arrives),
@@ -49,19 +50,34 @@ class CompileProgressReporter extends StrictLogging {
     if (!enabled || client.isEmpty) return
     val taskId = Option(params.getTaskId).map(_.getId).getOrElse("")
     if (taskId.isEmpty) return
-    val token = tokenFor(connId, taskId)
+    val message = Option(params.getMessage).filter(_.nonEmpty).getOrElse("Compiling")
+    begin(connId, tokenFor(connId, taskId), "Compiling", Some(message))
+  }
+
+  def onConnectionStart(connId: BspConnectionId, buildServerName: String): Unit =
+    if (enabled && client.isDefined) begin(connId, startTokenFor(connId), s"Starting $buildServerName", None)
+
+  /** The build server started, or failed to. */
+  def onConnectionEnd(connId: BspConnectionId): Unit = {
+    val token = startTokenFor(connId)
+    val wasActive = tokensOf(connId).remove(token)
+    if (wasActive && enabled && client.isDefined) notify(token, new WorkDoneProgressEnd())
+  }
+
+  private def startTokenFor(connId: BspConnectionId): String = s"basamake-start-${connId.value}"
+
+  private def begin(connId: BspConnectionId, token: String, title: String, message: Option[String]): Unit = {
     try {
       client.get.createProgress(new WorkDoneProgressCreateParams(Either.forLeft(token)))
         .get(5, TimeUnit.SECONDS)
     } catch {
       case e: Exception =>
-        logger.warn(s"Client rejected compile progress token $token — falling back to logMessage: ${e.getMessage}")
+        logger.warn(s"Client rejected progress token $token — falling back to logMessage: ${e.getMessage}")
         return
     }
     val begin = new WorkDoneProgressBegin()
-    val msg = Option(params.getMessage).filter(_.nonEmpty).getOrElse("Compiling")
-    begin.setTitle("Compiling")
-    begin.setMessage(msg)
+    begin.setTitle(title)
+    message.foreach(begin.setMessage)
     begin.setCancellable(false)
     if (notify(token, begin)) tokensOf(connId).add(token)
   }
@@ -118,7 +134,7 @@ class CompileProgressReporter extends StrictLogging {
       true
     } catch {
       case e: Exception =>
-        logger.warn(s"Failed to send compile progress for $token — disabling progress: ${e.getMessage}")
+        logger.warn(s"Failed to send progress for $token — disabling progress: ${e.getMessage}")
         enabled = false
         false
     }

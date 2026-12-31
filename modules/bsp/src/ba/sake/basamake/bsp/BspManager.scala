@@ -33,7 +33,7 @@ class BspManager (
   private val importExecutor = Executors.newVirtualThreadPerTaskExecutor()
   private val router = new BspRouter
   private var client: Option[LanguageClient] = None
-  /** BSP compile tasks → window/workDoneProgress (spinner). Falls back to
+  /** BSP compile tasks and build server starts → window/workDoneProgress (spinner). Falls back to
     * logMessage when the client lacks the progress capability. */
   private val compileProgress = new CompileProgressReporter
   /** Set when the client can run main classes or tests; None = they are never requested. */
@@ -550,12 +550,15 @@ class BspManager (
     logToClient(msgType, text)
   }
 
-  // ---- Connection lifecycle → LSP logMessage ----
-  override def onConnectionStarted(spec: BspConnectionSpec): Unit =
+  // ---- Connection lifecycle → LSP progress + logMessage ----
+  override def onConnectionStarted(spec: BspConnectionSpec): Unit = {
+    compileProgress.onConnectionStart(BspConnectionId(spec.path.toString), spec.content.name)
     logToClient(org.eclipse.lsp4j.MessageType.Info,
       s"Connecting to build server: ${spec.content.name}")
+  }
 
   override def onConnectionSucceeded(spec: BspConnectionSpec, targetCount: Int): Unit = {
+    compileProgress.onConnectionEnd(BspConnectionId(spec.path.toString))
     refreshSemanticdbWatches()
     // output compiled before this connection existed produces no further change events
     if (runnablesListener.isDefined) {
@@ -572,9 +575,11 @@ class BspManager (
     }
   }
 
-  override def onConnectionFailed(spec: BspConnectionSpec, error: String): Unit =
+  override def onConnectionFailed(spec: BspConnectionSpec, error: String): Unit = {
+    compileProgress.onConnectionEnd(BspConnectionId(spec.path.toString))
     logToClient(org.eclipse.lsp4j.MessageType.Error,
       s"Failed to connect to ${spec.content.name}: $error")
+  }
 
   private def logToClient(msgType: org.eclipse.lsp4j.MessageType, msg: String): Unit = {
     client.foreach { c =>

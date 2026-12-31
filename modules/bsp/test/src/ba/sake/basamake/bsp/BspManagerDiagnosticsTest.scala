@@ -216,6 +216,52 @@ class BspManagerDiagnosticsTest extends FunSuite {
     }
   }
 
+  /** (kind, title) of the progress of build server starts. */
+  private def startProgress(client: CapturingLanguageClient): List[(String, Option[String])] =
+    client.progressed.asScala.toList.filter(_.getToken.getLeft.startsWith("basamake-start-")).map(_.getValue.getLeft).map {
+      case begin: org.eclipse.lsp4j.WorkDoneProgressBegin => ("begin", Some(begin.getTitle))
+      case other => (other.getKind.toString, None)
+    }
+
+  test("progress is shown from the start of a build server until it is connected") {
+    val client = new CapturingLanguageClient
+    val (mgr, root) = managerWith(client, workDoneProgress = true)
+    try {
+      val spec = BspConnectionSpec(BspDiscoveryFile("deder", List("true")), root / ".bsp" / "deder.json", workspaceRoot = root)
+      mgr.onConnectionStarted(spec)
+      assertEquals(startProgress(client), List(("begin", Some("Starting deder"))))
+      mgr.onConnectionSucceeded(spec, targetCount = 1)
+      assertEquals(startProgress(client), List(("begin", Some("Starting deder")), ("end", None)))
+    } finally {
+      mgr.shutdown()
+      os.remove.all(root)
+    }
+  }
+
+  test("progress ends when a build server fails to start, and is shown again on the next try") {
+    val root = os.temp.dir(prefix = "bsp-start-progress-")
+    os.write(root / ".bsp" / "broken.json",
+      """{"name": "broken", "argv": ["sh", "-c", "exit 1"], "version": "1", "bspVersion": "2.1.0", "languages": ["scala"]}""",
+      createFolders = true)
+    os.write(root / ".basamake" / "config.json",
+      """{"bspOverrides": [{"bspFile": ".bsp/broken.json", "enabled": true, "autoCompile": false}]}""",
+      createFolders = true)
+    val client = new CapturingLanguageClient
+    val mgr = BspManagerTestSupport.managerFor(root, client, workDoneProgress = true)
+    try {
+      val uri = (root / "A.scala").toNIO.toUri.toString
+      assertEquals(startProgress(client), Nil, "nothing starts before the first editor event")
+      val once = List(("begin", Some("Starting broken")), ("end", None))
+      mgr.poke(uri, compile = false)
+      assertEquals(startProgress(client), once)
+      mgr.poke(uri, compile = false)
+      assertEquals(startProgress(client), once ++ once)
+    } finally {
+      mgr.shutdown()
+      os.remove.all(root)
+    }
+  }
+
   private def makeParams(uri: String, target: BuildTargetIdentifier, msg: String,
                          reset: Boolean): PublishDiagnosticsParams = {
     val list = new java.util.ArrayList[ch.epfl.scala.bsp4j.Diagnostic]()
