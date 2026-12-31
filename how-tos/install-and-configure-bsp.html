@@ -60,9 +60,11 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
    <h1 id="install-basamake-and-configure-bsp">Install Basamake and configure BSP<a href="#install-basamake-and-configure-bsp" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h1>
    <p>This guide shows how to install Basamake and connect an existing project to its build tool.</p>
    <h2 id="install-the-vs-code-extension">Install the VS Code extension<a href="#install-the-vs-code-extension" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
-   <p>Download the latest VSIX from the <a href="https://github.com/sake92/basamake-vscode/releases">Basamake VS Code releases page</a>, then choose <strong>Extensions → ... → Install from VSIX</strong> in VS Code.</p>
+   <p>Install <a href="https://marketplace.visualstudio.com/items?itemName=sake92.basamake-vscode">Basamake</a> from the VS Code Marketplace: search for <strong>Basamake</strong> in the <strong>Extensions</strong> view, or run:</p>
+   <pre><code class="language-shell hljs" data-highlighted="yes">code --install-extension sake92.basamake-vscode
+</code></pre>
    <p>The extension downloads the Basamake server for you. It needs JDK 21 or newer.</p>
-   <p>To try the latest changes, install the extension's <a href="https://github.com/sake92/basamake-vscode/releases/tag/nightly">nightly release</a> and set <code>basamake.serverVersion</code> to <code>latest-snapshot</code>.</p>
+   <p>To try the latest changes, download the VSIX from the extension's <a href="https://github.com/sake92/basamake-vscode/releases/tag/nightly">nightly release</a>, choose <strong>Extensions → ... → Install from VSIX</strong>, and set <code>basamake.serverVersion</code> to <code>latest-snapshot</code>.</p>
    <p>If Metals is installed, select <strong>Basamake</strong> when VS Code asks which language server to use for <code>.scala</code> and <code>.sbt</code> files.</p>
    <h2 id="auto-install-bsp-config">Auto install BSP config<a href="#auto-install-bsp-config" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>When you open a source file in a Deder, sbt, or Mill project that has no BSP configuration, Basamake asks whether it should run that build tool's BSP install command (<code>deder bsp install</code>, <code>sbt bspConfig</code>, or <code>mill mill.bsp.BSP/install</code>). Choose <strong>Import without compiling on change</strong> or <strong>Import and compile on change</strong>. Basamake creates the configuration and connects using that mode, without a second prompt.</p>
