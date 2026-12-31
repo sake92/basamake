@@ -52,8 +52,8 @@
 
 ## VS Code extension (dev)
 
-- Sibling repo `../basamake-vscode/` (symlinked to `~/.vscode/extensions/basamake.local`); no `.vsix` needed
-- Rebuild the fat JAR → copy into the extension dir → **Reload Window** (`Ctrl+Shift+P` → Developer: Reload Window)
+- Sibling repo `../basamake-vscode/`; no `.vsix` needed
+- `./scripts/try-local.sh [project]` builds the fat JAR, copies it into the extension checkout as `basamake.jar` and opens a VS Code development window; run it again after a change
 - VS Code may accumulate zombie basamake processes — kill them manually (`jps -vlm`)
 - Registers `.scala`/`.sbt` associations; with Metals installed, VS Code prompts which LSP to use
 
