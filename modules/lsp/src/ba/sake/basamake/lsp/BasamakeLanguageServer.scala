@@ -340,45 +340,60 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     Thread.ofVirtual().start(() => formatter.warmUp(path))
     Thread.ofVirtual().start(() => {
       workspaceIndex.onDidOpen(path)
-      bspManager.poke(uri, compile = true)
-      offerBspInstallIfNeeded(uri, path)
+      projectToSetUp(uri, path) match {
+        case Some(candidate) => offerBspInstall(candidate, uri)
+        case None =>
+          bspManager.poke(uri, compile = true)
+          offerBspInstallIfNeeded(uri, path)
+      }
     })
   }
 
-  private def offerBspInstallIfNeeded(uri: String, path: os.Path): Unit = {
-    if (!isBuildSource(path) || bspManager.handles(uri)) return
-    BspBuildTool.nearestFor(path, workspacePath).foreach { candidate =>
-      val tool = candidate.tool
-      val root = candidate.root
-      val markerKey = candidate.configKey(workspacePath)
-      if (!bspManager.isInstallOfferBlacklisted(markerKey) && bspInstallOfferPending.add(root)) {
-        val compileOnChange = new MessageActionItem("Import and compile on change")
-        val externalCompile = new MessageActionItem("Import without compiling on change")
-        val never = new MessageActionItem("Do not offer again")
-        val request = new ShowMessageRequestParams()
-        request.setType(MessageType.Info)
-        request.setMessage(s"No BSP configuration found for this ${tool.displayName} project. Install BSP support and import the build?")
-        request.setActions(java.util.List.of(externalCompile, compileOnChange, never))
-        client.foreach { lspClient =>
-          try {
-            lspClient.showMessageRequest(request).thenAccept { choice =>
-              if (choice != null && (choice.getTitle == compileOnChange.getTitle || choice.getTitle == externalCompile.getTitle)) {
-                val autoCompile = choice.getTitle == compileOnChange.getTitle
-                Thread.ofVirtual().start(() => installBsp(tool, root, uri, autoCompile))
-              } else if (choice != null && choice.getTitle == never.getTitle) {
-                if (!bspManager.blacklistInstallOffer(markerKey)) {
-                  logger.warn(s"Could not persist BSP-install offer dismissal for $markerKey")
-                }
-                bspInstallOfferPending.remove(root)
-              } else {
-                bspInstallOfferPending.remove(root)
+  private def offerBspInstallIfNeeded(uri: String, path: os.Path): Unit =
+    if (isBuildSource(path) && !bspManager.handles(uri)) {
+      BspBuildTool.nearestFor(path, workspacePath).filter(_.tool != BspBuildTool.ScalaCli).foreach(offerBspInstall(_, uri))
+    }
+
+  /** The project of `path` that is not set up yet. It can be inside of the folder of another build
+    * that does not contain it, and which must then not be offered or started for it. */
+  private def projectToSetUp(uri: String, path: os.Path): Option[BspInstallCandidate] =
+    if (!isBuildSource(path) || bspManager.containsSource(uri)) None
+    else BspBuildTool.nearestFor(path, workspacePath).filter { candidate =>
+      !candidate.isSetUp(path, workspacePath) &&
+        !bspManager.isInstallOfferBlacklisted(candidate.configKey(workspacePath))
+    }
+
+  private def offerBspInstall(candidate: BspInstallCandidate, uri: String): Unit = {
+    val tool = candidate.tool
+    val root = candidate.root
+    val markerKey = candidate.configKey(workspacePath)
+    if (!bspManager.isInstallOfferBlacklisted(markerKey) && bspInstallOfferPending.add(root)) {
+      val compileOnChange = new MessageActionItem("Import and compile on change")
+      val externalCompile = new MessageActionItem("Import without compiling on change")
+      val never = new MessageActionItem("Do not offer again")
+      val request = new ShowMessageRequestParams()
+      request.setType(MessageType.Info)
+      request.setMessage(candidate.offerMessage(workspacePath))
+      request.setActions(java.util.List.of(externalCompile, compileOnChange, never))
+      client.foreach { lspClient =>
+        try {
+          lspClient.showMessageRequest(request).thenAccept { choice =>
+            if (choice != null && (choice.getTitle == compileOnChange.getTitle || choice.getTitle == externalCompile.getTitle)) {
+              val autoCompile = choice.getTitle == compileOnChange.getTitle
+              Thread.ofVirtual().start(() => installBsp(tool, root, uri, autoCompile))
+            } else if (choice != null && choice.getTitle == never.getTitle) {
+              if (!bspManager.blacklistInstallOffer(markerKey)) {
+                logger.warn(s"Could not persist BSP-install offer dismissal for $markerKey")
               }
-            }
-          } catch {
-            case e: Exception =>
               bspInstallOfferPending.remove(root)
-              logger.warn(s"Failed to offer BSP installation for $root: ${e.getMessage}")
+            } else {
+              bspInstallOfferPending.remove(root)
+            }
           }
+        } catch {
+          case e: Exception =>
+            bspInstallOfferPending.remove(root)
+            logger.warn(s"Failed to offer BSP installation for $root: ${e.getMessage}")
         }
       }
     }

@@ -71,7 +71,7 @@ are still forwarded. Re-enabling takes effect on the next compile trigger.
 | `debugSlowFallbackMs` | off | Logs source-parser fallbacks slower than this many milliseconds at `DEBUG`. |
 | `enableJdkIndexing` | `true` | Enables eager background indexing of JDK sources. |
 | `depsCacheRoot` | XDG `~/.cache/basamake/deps` | Overrides the dependency/JDK cache root. Relative paths resolve against the workspace root; absolute paths are used as-is. |
-| `offerInstallBlacklist` | `[]` | Build-marker paths, relative to the workspace root, where the BSP-install offer was declined. |
+| `offerInstallBlacklist` | `[]` | Build-marker paths (for Scala CLI, folders), relative to the workspace root, where the BSP-install offer was declined. |
 
 ## Automatic BSP installation
 

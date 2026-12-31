@@ -200,6 +200,8 @@ final class LspTestClient private (
     } catch { case e: java.util.concurrent.ExecutionException => Left(e.getCause.getMessage) }
   }
 
+  def respondToMessageRequestsWith(title: String): Unit = client.respondToMessageRequestsWith(title)
+
   def codeLensRefreshes: Int = client.codeLensRefreshes.get()
 
   /** What the editor does on a click on a parent lens. */

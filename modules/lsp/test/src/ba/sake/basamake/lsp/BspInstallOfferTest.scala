@@ -47,6 +47,77 @@ class BspInstallOfferTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
+  test("detects Scala CLI by scripts and directives, unless a build file is as close") {
+    val root = os.temp.dir(prefix = "basamake-scala-cli-")
+    try {
+      def write(path: String, content: String = "") = os.write(root / os.RelPath(path), content, createFolders = true)
+      write("deder.pkl")
+      write("app/src/Main.scala", "object Main")
+      write("cli/bla.scala", "// license\n\n//> using scala 3.7\n@main def bla() = ()")
+      write("cli/bla2.scala", "def x = 1")
+      write("cli/sub/x.sc")
+      write("cli/plain/src/Y.scala", "object Y // > using")
+      write("script/hello.sc")
+      write("mill/build.sc")
+      write("mill/foo/package.sc")
+      write("mill/foo/Foo.scala", "object Foo")
+      write("top.sc")
+      def detect(path: String) = BspBuildTool.nearestFor(root / os.RelPath(path), root).map(c => (c.tool, c.configKey(root)))
+      import BspBuildTool.*
+      val expected = List(
+        "app/src/Main.scala" -> (Deder, "deder.pkl"),
+        "top.sc" -> (Deder, "deder.pkl"),
+        "cli/bla.scala" -> (ScalaCli, "cli"),
+        "cli/bla2.scala" -> (ScalaCli, "cli"),
+        "cli/sub/x.sc" -> (ScalaCli, "cli"),
+        "cli/plain/src/Y.scala" -> (ScalaCli, "cli"),
+        "script/hello.sc" -> (ScalaCli, "script"),
+        "mill/foo/Foo.scala" -> (Mill, "mill/build.sc")
+      )
+      expected.foreach((path, result) => assertEquals(detect(path), Some(result), path))
+
+      os.remove(root / "deder.pkl")
+      assertEquals(detect("top.sc"), Some((ScalaCli, ".")))
+    } finally os.remove.all(root)
+  }
+
+  test("a project inside of another build is not set up, unless it is a part of it") {
+    val root = os.temp.dir(prefix = "basamake-nested-")
+    try {
+      def write(path: String, content: String = "") = os.write(root / os.RelPath(path), content, createFolders = true)
+      def isSetUp(path: String): Boolean = {
+        val file = root / os.RelPath(path)
+        BspBuildTool.nearestFor(file, root).get.isSetUp(file, root)
+      }
+      write("deder.pkl")
+      write("src/Main.scala")
+      write("cli/x.sc")
+      write("mill/build.mill.yaml")
+      write("mill/src/Foo.scala")
+      write("sbt/build.sbt")
+      write("sbt/project/build.properties")
+      write("sbt/src/Main.scala")
+      write("sbt/module/build.sbt")
+      write("sbt/module/src/Main.scala")
+      val nested = List("cli/x.sc", "mill/src/Foo.scala", "sbt/src/Main.scala")
+      assert(!isSetUp("src/Main.scala"))
+      nested.foreach(path => assert(!isSetUp(path), path))
+
+      write(".bsp/deder-bsp.json")
+      assert(isSetUp("src/Main.scala"))
+      nested.foreach(path => assert(!isSetUp(path), path))
+
+      write("sbt/.bsp/sbt.json")
+      assert(isSetUp("sbt/src/Main.scala"))
+      assert(isSetUp("sbt/module/src/Main.scala"), "a module of the sbt build")
+      write("cli/.bsp/other.json")
+      assert(isSetUp("cli/x.sc"), "another build tool in the same folder")
+      os.remove.all(root / "cli" / ".bsp")
+      write(".bsp/scala-cli.json")
+      assert(isSetUp("cli/x.sc"), "part of the Scala CLI project around it")
+    } finally os.remove.all(root)
+  }
+
   test("installation commands use project wrappers when present") {
     val root = fixture("commands")
     try {

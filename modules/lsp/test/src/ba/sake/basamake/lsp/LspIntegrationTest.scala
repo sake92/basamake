@@ -548,6 +548,36 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
+  test("projects inside of another build are offered, and a main class of the imported one gets a lens") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-scala-cli-offer")
+    // the outer build, which does not have the module
+    os.remove(root / ".bsp" / "scala-cli.json")
+    os.write(root / ".bsp" / "outer.json",
+      """{"name": "outer", "argv": ["false"], "version": "1", "bspVersion": "2.1.0", "languages": ["scala"]}""")
+    os.write(root / "cli" / "app.scala", "//> using scala 3.7.4\n\n@main def app(): Unit = println(1)\n", createFolders = true)
+    os.write(root / "mill" / "build.mill.yaml", "", createFolders = true)
+    os.write(root / "mill" / "src" / "Foo.scala", "object Foo\n", createFolders = true)
+    val client = LspTestClient.start(root, importMode = "Import and compile on change")
+    try {
+      client.initialize(runCommands = true)
+      client.open("cli/app.scala")
+      val lenses = client.awaitUntil(120, pollMs = 200)(client.codeLenses("cli/app.scala"))(_.nonEmpty)
+      assertEquals(lenses.map(_.getRange.getStart.getLine), List(2))
+      assertEquals(client.shownMessageRequests.map(_.getMessage),
+        List("The folder 'cli' looks like a Scala CLI project. Install BSP support and import the build?"))
+      // a build that is not installed: only the offer matters
+      client.respondToMessageRequestsWith("Dismiss")
+      client.open("mill/src/Foo.scala")
+      client.awaitUntil(10, pollMs = 50)(client.shownMessageRequests.size)(_ == 2)
+      assertEquals(client.shownMessageRequests.last.getMessage,
+        "No BSP configuration found for the Mill project in 'mill'. Install BSP support and import the build?")
+      assert(!client.loggedMessages.exists(_.getMessage.contains("outer")), clues(client.loggedMessages.map(_.getMessage)))
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
   test("run lens: after a restart, an unchanged app runs without the build server, an edited one is compiled") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-run-instant")
     def session(body: LspTestClient => Unit): Unit = {

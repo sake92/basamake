@@ -328,13 +328,19 @@ class BspConnection (
   private def testSuitesFor(uri: String, include: BspTestSuite => Boolean): List[RunnableClass] =
     runnablesFor(uri)(tid => testSuitesByTarget.getOrDefault(tid, Nil).filter(include).map(_.className).distinct)
 
-  private def runnablesFor(uri: String)(classNames: BuildTargetIdentifier => List[String]): List[RunnableClass] = {
+  /** Source folders by target, before the connection is up from an earlier session. */
+  private def knownSourceDirs: Map[BuildTargetIdentifier, List[String]] = {
     val live = sourceDirsByTarget
-    val sourceDirs =
-      if (live.nonEmpty) live
-      else persistedTargets.map(t => new BuildTargetIdentifier(t.id) -> t.sourceDirs).toMap
+    if (live.nonEmpty) live
+    else persistedTargets.map(t => new BuildTargetIdentifier(t.id) -> t.sourceDirs).toMap
+  }
+
+  /** Whether a module is known to contain `uri`. */
+  def containsSource(uri: String): Boolean = BspConnection.targetIdsForUri(uri, knownSourceDirs).nonEmpty
+
+  private def runnablesFor(uri: String)(classNames: BuildTargetIdentifier => List[String]): List[RunnableClass] = {
     for {
-      tid <- BspConnection.targetIdsForUri(uri, sourceDirs)
+      tid <- BspConnection.targetIdsForUri(uri, knownSourceDirs)
       className <- classNames(tid)
     } yield RunnableClass(tid, displayNameOf(tid).getOrElse(tid.getUri), className)
   }

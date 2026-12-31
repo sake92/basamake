@@ -273,6 +273,10 @@ class BspManager (
   def handles(uri: String): Boolean =
     router.route(uri).exists(id => connections.containsKey(id))
 
+  /** Unlike [[handles]], false for a file that is only in a folder below the BSP configuration. */
+  def containsSource(uri: String): Boolean =
+    router.route(uri).flatMap(id => Option(connections.get(id))).exists(_.containsSource(uri))
+
   /** Config is refreshed by BspWatcher, so a manual blacklist edit applies to
     * the next LSP file-open without restarting the language server. */
   def isInstallOfferBlacklisted(markerFile: String): Boolean =

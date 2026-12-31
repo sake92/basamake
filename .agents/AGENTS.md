@@ -88,6 +88,8 @@ There is no type inference in source-parse mode. A member selection resolves whe
 
 `BspManager` discovers `.bsp/*.json` lazily via `BspDiscovery` + `WatchFilter`; first LSP-side poke calls `BspConnection.ensureConnected()` (spawnLock = ReentrantLock; volatile `spawning` flag; pending-compile queue in CopyOnWriteArrayList drained after spawn). Events flow through ONE `BspEvents` interface; connection-scoped events carry `BspConnectionId`; `buildTargetDidChange` on a connection triggers a dependencySources refresh on that same connection (routed by the manager). `BspWatcher` owns the file watcher + .bsp debounce; `WatchFilter` owns the gitignore engine (exempts `.bsp`); manager handles .bsp attach/detach batches.
 
+Import offers (`BspInstallOffer.scala`): the nearest build marker of an opened file wins, or for Scala CLI a folder with scripts or `//> using`. A project below the folder of another `.bsp` gets its own offer unless a module of that build contains the file; until it is imported, opening its files does not poke the outer build, whose own import prompt would be misleading.
+
 ## Doctor
 
 `basamake.doctor` (server command, always advertised) reports the state of the config, index, build servers and modules; `basamake.restartBuildServer` starts or restarts one; `basamake.stopBuildServer` stops one, and editor events do not start it again. Wire format: `Doctor.scala`. The report starts nothing and makes no BSP request, since the editor polls it while its page is visible. It can download a presentation compiler, and it shows the last failed compiler request of each module

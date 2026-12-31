@@ -32,7 +32,13 @@ command (`deder bsp install`, `sbt bspConfig`, or
 **Import and compile on change**. Basamake creates the configuration and
 connects using that mode, without a second prompt.
 
-Choose **Do not offer again** to disable the prompt for that build marker. The
+A Scala CLI project has no build file. Basamake recognizes it by `.sc` scripts and
+`//> using` directives, and offers to run `scala-cli setup-ide .` in its folder.
+
+A project inside of another build, for example an sbt project in a subfolder of a Deder project,
+gets its own offer when you open one of its files.
+
+Choose **Do not offer again** to disable the prompt for that build marker (for Scala CLI, that folder). The
 choice is stored in `offerInstallBlacklist`; remove the marker from that list to
 make Basamake ask again.
 
