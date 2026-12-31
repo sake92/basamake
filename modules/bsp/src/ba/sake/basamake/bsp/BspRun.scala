@@ -15,15 +15,3 @@ final case class RunCommand(
     environment: Map[String, String],
     arguments: List[String] = Nil
 )
-
-/** Command-line runners that test frameworks ship on the test classpath. */
-private[bsp] object TestRunners {
-
-  /** Main class and arguments that run one suite; None for unsupported frameworks.
-    * `framework` is the name it reports to build tools. */
-  def commandFor(framework: String, suite: String): Option[(String, List[String])] = framework.toLowerCase match {
-    case "munit"     => Some(("org.junit.runner.JUnitCore", List(suite)))
-    case "scalatest" => Some(("org.scalatest.tools.Runner", List("-oD", "-s", suite))) // D: with durations
-    case _           => None
-  }
-}

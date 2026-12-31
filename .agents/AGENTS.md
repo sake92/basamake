@@ -13,6 +13,7 @@
 |-----------|---------|-------|
 | `modules-core` | `modules/core/src` | `modules/core/test/src` → `modules-core-test` |
 | `modules-index` | `modules/index/src` | `modules/index/test/src` → `modules-index-test` |
+| `modules-test-launcher` (Java) | `modules/test-launcher/src` | in `modules-lsp-test` (`TestLauncherTest`) |
 | `modules-bsp` | `modules/bsp/src` | `modules/bsp/test/src` → `modules-bsp-test` |
 | `modules-lsp` (mainClass `ba.sake.basamake.Main`) | `modules/lsp/src` | `modules/lsp/test/src` → `modules-lsp-test` |
 
@@ -97,7 +98,8 @@ There is no type inference in source-parse mode. A member selection resolves whe
 ## Running test suites
 
 - Opt-in with `{"testCommands": true}`. Wire format: `TestLenses.scala`. Everything else is shared with main classes: when they are requested, `data.json`, the line lookup, and `BspConnection.resolve`
-- Suites come from BSP `scalaTestClasses` (only targets with `canTest`), launch settings from `jvmTestEnvironment`. `TestRunners` maps the framework name to the runner on the test classpath; suites of other frameworks are saved but get no lens
+- Suites come from BSP `scalaTestClasses` (only targets with `canTest`), launch settings from `jvmTestEnvironment`. `TestFrameworks` maps the reported framework name to its `sbt.testing.Framework` class; suites of other frameworks are saved but get no lens. Add a framework there and to `TestLauncherTest`
+- Suites run in `TestLauncher` (module `modules-test-launcher`), which drives any framework through sbt's test-interface. It runs in the tested project's JVM, so it is plain Java 11 without other dependencies. `TestFrameworks.launcherJar` copies it and the test-interface from the server JAR to `.basamake/test-launcher/` and puts it last on the classpath; a new class of the launcher must be added to `launcherResources`
 - `buildTarget/test` is not used: deder reports no test output, sbt only a total for munit, Mill 1.4.2 answered with an internal error. Scala CLI 1.19.0 leaves `jvmOptions` empty in both environments
 
 ## Implementation and parent lenses

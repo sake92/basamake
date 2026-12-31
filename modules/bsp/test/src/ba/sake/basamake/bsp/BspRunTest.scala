@@ -35,7 +35,8 @@ class BspRunTest extends FunSuite {
         p.getTargets.asScala.map(t => new ScalaMainClassesItem(t, mains)).asJava))
     }
     val testRequests = new java.util.concurrent.CopyOnWriteArrayList[List[BuildTargetIdentifier]]()
-    @volatile var testSuites = List("munit" -> "a.MunitSuite", "ScalaTest" -> "a.ScalaTestSuite", "utest" -> "a.UtestSuite")
+    @volatile var testSuites = List("munit" -> "a.MunitSuite", "ScalaTest" -> "a.ScalaTestSuite", "unknown" -> "a.OtherSuite",
+      "\u001b[4mZIO Test\u001b[0m" -> "a.ZioSuite", "JUnit" -> "a.MunitSuite")
     override def buildTargetScalaTestClasses(p: ScalaTestClassesParams) = {
       testRequests.add(p.getTargets.asScala.toList)
       CompletableFuture.completedFuture(new ScalaTestClassesResult((for {
@@ -256,7 +257,7 @@ class BspRunTest extends FunSuite {
       val uri = (root / "Suite.scala").toNIO.toUri.toString
       conn.requestCompile(uri)
       awaitCondition(conn.testSuitesFor(uri).nonEmpty)
-      assertEquals(conn.testSuitesFor(uri), List("a.MunitSuite", "a.ScalaTestSuite").map(RunnableClass(jvm, "jvm", _)))
+      assertEquals(conn.testSuitesFor(uri), List("a.MunitSuite", "a.ScalaTestSuite", "a.ZioSuite").map(RunnableClass(jvm, "jvm", _)))
       assertEquals(server.testRequests.asScala.toList.distinct, List(List(jvm)))
       server.testSuites = Nil // no item at all for the target
       conn.requestCompile(uri)
@@ -280,22 +281,26 @@ class BspRunTest extends FunSuite {
       if (session == 1) {
         conn.requestCompile(uri)
         awaitSaved(root, "a.MunitSuite")
-      } else assertEquals(conn.testSuitesFor(uri).map(_.className), List("a.MunitSuite", "a.ScalaTestSuite"))
+      } else assertEquals(conn.testSuitesFor(uri).map(_.className), List("a.MunitSuite", "a.ScalaTestSuite", "a.ZioSuite"))
     }
   }
 
-  test("resolveTest uses the framework's runner and the build's test settings") {
+  test("resolveTest uses our launcher and the build's test settings") {
     withConnection(autoCompile = true, canTest = true) { (conn, server, root) =>
       val uri = (root / "Suite.scala").toNIO.toUri.toString
       conn.requestCompile(uri)
       awaitCondition(conn.testSuitesFor(uri).nonEmpty)
       val munit = conn.resolveTest(jvm, "a.MunitSuite").fold(fail(_), identity)
-      assertEquals((munit.mainClass, munit.arguments), ("org.junit.runner.JUnitCore", List("a.MunitSuite")))
-      assertEquals(munit.classpath, List(os.Path("/libs/test.jar")))
+      val launcher = "ba.sake.basamake.testlauncher.TestLauncher"
+      assertEquals((munit.mainClass, munit.arguments), (launcher, List("munit.Framework", "a.MunitSuite")), "not JUnit")
+      assertEquals(munit.classpath.head, os.Path("/libs/test.jar"))
+      val List(launcherJar) = munit.classpath.tail: @unchecked
+      assert(os.exists(launcherJar))
       assertEquals(munit.jvmOptions, List("-Dtest=1"))
       assertEquals(munit.workingDirectory, os.Path("/work/test"))
       val scalaTest = conn.resolveTest(jvm, "a.ScalaTestSuite").fold(fail(_), identity)
-      assertEquals((scalaTest.mainClass, scalaTest.arguments), ("org.scalatest.tools.Runner", List("-oD", "-s", "a.ScalaTestSuite")))
+      assertEquals((scalaTest.mainClass, scalaTest.arguments), (launcher, List("org.scalatest.tools.Framework", "a.ScalaTestSuite", "-oD")))
+      assertEquals(scalaTest.classpath.last, launcherJar, "written once")
 
       assertEquals(conn.resolveTest(jvm, "a.Gone"), Left("Cannot run a.Gone: fake does not report it as a test suite anymore."))
       server.compileStatus = StatusCode.ERROR

@@ -48,6 +48,14 @@ local const indexModules =
     }
   }.get
 
+// runs in the JVM of the tested project, so it is plain Java and has no other dependencies
+local const testLauncherModule = new JavaModule {
+  id = "modules-test-launcher"
+  root = "modules/test-launcher"
+  javaVersion = "11"
+  deps { "org.scala-sbt:test-interface:1.0" }
+}
+
 local const bspModules =
   new CreateScalaModules {
     root = "modules/bsp"
@@ -57,6 +65,7 @@ local const bspModules =
       moduleDeps {
         indexModules.main
         coreModules.main
+        testLauncherModule
       }
       deps {
         "com.typesafe.scala-logging::scala-logging:3.9.5"
@@ -119,6 +128,7 @@ local const lspModules =
 modules {
   ...coreModules.all
   ...indexModules.all
+  testLauncherModule
   ...bspModules.all
   ...lspModules.all
 }

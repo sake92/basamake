@@ -41,7 +41,7 @@ navigate, understand, and edit Scala code — fast and stable.
 - type and documentation on hover for Scala files
 - code completion for Scala files
 - build diagnostics from BSP servers
-- run Scala and Java main classes, and munit and ScalaTest suites, from VS Code
+- run Scala and Java main classes, and test suites, from VS Code
 - multiple BSP servers per workspace, lazily started
 - indexing progress reported to the editor while the workspace index is built
 

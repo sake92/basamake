@@ -286,7 +286,7 @@ class BspConnection (
   /** Same as [[mainClassesFor]], for the suites of test frameworks we can launch. */
   def testSuitesFor(uri: String): List[RunnableClass] =
     runnablesFor(uri) { tid =>
-      testSuitesByTarget.getOrDefault(tid, Nil).filter(s => TestRunners.commandFor(s.framework, s.className).isDefined).map(_.className)
+      testSuitesByTarget.getOrDefault(tid, Nil).filter(TestFrameworks.isSupported).map(_.className).distinct
     }
 
   private def runnablesFor(uri: String)(classNames: BuildTargetIdentifier => List[String]): List[RunnableClass] = {
@@ -437,19 +437,22 @@ class BspConnection (
     * Compiles even with autoCompile off: the user explicitly asked to run. Blocking.
     * Left is a message for the user. */
   def resolveRun(target: BuildTargetIdentifier, mainClass: String): Either[String, RunCommand] =
-    resolve(target, mainClass, what = "apps", mainClass, Nil, _.getJvmRunEnvironmentProvider) { server =>
-      server.buildTargetJvmRunEnvironment(new JvmRunEnvironmentParams(List(target).asJava)).thenApply(_.getItems)
-    }
+    resolve(target, mainClass, what = "apps", _.getJvmRunEnvironmentProvider)(
+      _.buildTargetJvmRunEnvironment(new JvmRunEnvironmentParams(List(target).asJava)).thenApply(_.getItems)
+    )(item => toRunCommand(item, mainClass))
 
-  /** Same as [[resolveRun]], for a test suite reported by [[testSuitesFor]]. It is launched
-    * with its framework's own runner: `buildTarget/test` has no usable output in most build tools. */
+  /** Same as [[resolveRun]], for a test suite reported by [[testSuitesFor]]. It runs in
+    * our own launcher: `buildTarget/test` has no usable output in most build tools. */
   def resolveTest(target: BuildTargetIdentifier, suite: String): Either[String, RunCommand] =
-    testSuitesByTarget.getOrDefault(target, Nil).filter(_.className == suite)
-      .flatMap(s => TestRunners.commandFor(s.framework, suite)).headOption match {
+    TestFrameworks.commandFor(testSuitesByTarget.getOrDefault(target, Nil), suite) match {
       case None => Left(s"Cannot run $suite: ${spec.content.name} does not report it as a test suite anymore.")
-      case Some((runner, arguments)) =>
-        resolve(target, suite, what = "tests", runner, arguments, _.getJvmTestEnvironmentProvider) { server =>
-          server.buildTargetJvmTestEnvironment(new JvmTestEnvironmentParams(List(target).asJava)).thenApply(_.getItems)
+      case Some((launcher, arguments)) =>
+        resolve(target, suite, what = "tests", _.getJvmTestEnvironmentProvider)(
+          _.buildTargetJvmTestEnvironment(new JvmTestEnvironmentParams(List(target).asJava)).thenApply(_.getItems)
+        ) { item =>
+          val command = toRunCommand(item, launcher)
+          val launcherJar = TestFrameworks.launcherJar(spec.workspaceRoot / ".basamake" / "test-launcher")
+          command.copy(classpath = command.classpath :+ launcherJar, arguments = arguments)
         }
     }
 
@@ -459,10 +462,8 @@ class BspConnection (
       target: BuildTargetIdentifier,
       name: String,
       what: String,
-      mainClass: String,
-      arguments: List[String],
       supported: BuildServerCapabilities => java.lang.Boolean
-  )(environments: JvmBuildServer => CompletableFuture[java.util.List[JvmEnvironmentItem]]): Either[String, RunCommand] = {
+  )(environments: JvmBuildServer => CompletableFuture[java.util.List[JvmEnvironmentItem]])(command: JvmEnvironmentItem => RunCommand): Either[String, RunCommand] = {
     val buildTool = spec.content.name
     try {
       poke()
@@ -483,7 +484,7 @@ class BspConnection (
             events.onTargetsCompiled(spec, List(target))
             val items = environments(server).get(spec.compileTimeoutSec, TimeUnit.SECONDS)
             Option(items).toList.flatMap(_.asScala).find(_.getTarget == target)
-              .map(item => toRunCommand(item, mainClass, arguments))
+              .map(command)
               .toRight(s"Cannot run $name: $buildTool returned no run settings for it.")
           }
         case _ => Left(s"$buildTool does not support running $what from the editor.")
@@ -496,7 +497,7 @@ class BspConnection (
     }
   }
 
-  private def toRunCommand(item: JvmEnvironmentItem, mainClass: String, arguments: List[String]): RunCommand = {
+  private def toRunCommand(item: JvmEnvironmentItem, mainClass: String): RunCommand = {
     // without a JDK from the build, use the one running this server
     val javaHome = targetsById.get(item.getTarget).flatMap(BspConnection.javaHomeOf)
       .getOrElse(os.Path(System.getProperty("java.home")))
@@ -506,8 +507,7 @@ class BspConnection (
       classpath = Option(item.getClasspath).toList.flatMap(_.asScala).flatMap(BspConnection.toPath),
       jvmOptions = Option(item.getJvmOptions).toList.flatMap(_.asScala),
       workingDirectory = Option(item.getWorkingDirectory).flatMap(BspConnection.toPath).getOrElse(spec.workingDir),
-      environment = Option(item.getEnvironmentVariables).map(_.asScala.toMap).getOrElse(Map.empty),
-      arguments = arguments
+      environment = Option(item.getEnvironmentVariables).map(_.asScala.toMap).getOrElse(Map.empty)
     )
   }
 
