@@ -446,4 +446,28 @@ class NavigationRegressionTest extends FunSuite {
       assert(LmdbSerializer.get(dir / "i.lmdb", "a/After#").isDefined)
     } finally os.remove.all(dir)
   }
+
+  test("script edited since its compile: current positions under scala-cli's own symbols") {
+    val root = os.temp.dir(prefix = "navigation")
+    try {
+      val script = root / "sub" / "my-script.sc"
+      val code = "val base = 1\ndef foo(x: Int) = x + base\nprintln(foo(2))\ncase class Contact(name: String)\nprintln(Contact(\"a\"))\n"
+      os.write(script, code, createFolders = true)
+      val dirs = SemanticdbFixture.compile(root)
+      val compiled = new InMemorySymbolTable
+      new WorkspaceIndex(root, compiled).initialize(List(dirs))
+      val owner = "sub/my$minusscript$_#"
+      assertEquals(compiled.get(s"${owner}foo().").map(_.range.startLine), Some(1))
+
+      os.write.over(script, "println(\"new first line\")\n" + code)
+      val table = new InMemorySymbolTable
+      val index = new WorkspaceIndex(root, table)
+      index.initialize(List(dirs))
+      assertEquals(table.get(s"${owner}foo().").map(_.range.startLine), Some(2))
+      assertEquals(table.get(s"${owner}Contact#").map(_.range.startLine), Some(4))
+      index.onDidOpen(script)
+      assertEquals(index.gotoDefinitions(script, 3, 9).map(_.range.startLine), Vector(2))
+      assertEquals(index.gotoDefinitions(script, 5, 9).map(_.range.startLine).distinct, Vector(4))
+    } finally os.remove.all(root)
+  }
 }

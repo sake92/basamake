@@ -213,7 +213,7 @@ object SemanticdbIndexing extends StrictLogging {
         val fileName = sourcePath.last
         val parsed =
           if (sourcePath.ext == "java") JavaDefinitionsExtractor(fresh).extractFromContent(fileName, source.text, sourcePath)
-          else ScalaDefinitionsExtractor(fresh).extractFromContent(fileName, source.text, sourcePath)
+          else ScalaDefinitionsExtractor(fresh).extractFromContent(fileName, source.text, sourcePath, compiled.map(_.symbol))
         if (!parsed) compiled // mid-edit syntax error: old positions beat none
         else {
           val kept = compiled.filter(d => fresh.get(d.symbol).isEmpty && source.names(d.range, d.symbol))

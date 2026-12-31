@@ -17,17 +17,18 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
   def extract(name: String, is: InputStream, path: os.Path): Boolean =
     extractParsed(name, path)(ScalaParseUtils.parseSourceStream(name, is))
 
-  /** Test-friendly entry point: filename + source string. */
-  def extractFromContent(fileName: String, content: String, path: os.Path): Boolean =
-    extractParsed(fileName, path)(ScalaParseUtils.parseSource(fileName, content))
+  /** Entry point for source text.
+    * @param compiledSymbols the file's symbols from its last compile, if any (see `ScalaParseUtils.rootOwner`) */
+  def extractFromContent(fileName: String, content: String, path: os.Path, compiledSymbols: Iterable[String] = Nil): Boolean =
+    extractParsed(fileName, path, compiledSymbols)(ScalaParseUtils.parseSource(fileName, content))
 
-  private def extractParsed(fileName: String, path: os.Path)(parse: => Either[String, Source]): Boolean =
+  private def extractParsed(fileName: String, path: os.Path, compiledSymbols: Iterable[String] = Nil)(parse: => Either[String, Source]): Boolean =
     try {
       currentPath = path
       require(fileName.nonEmpty, "fileName must be non-empty — Scala 3 wraps top-level defs under `<basename>$package.` (`.sbt` under `<basename>.`) and needs the filename to compute it")
       parse match {
         case Right(src) =>
-          extractInternal(fileName, src)
+          extractInternal(fileName, src, ScalaParseUtils.rootOwner(fileName, compiledSymbols))
           true
         case Left(err) =>
           logger.error(s"Failed to parse Scala source '${path}': ${err}")
@@ -49,11 +50,11 @@ class ScalaDefinitionsExtractor(symbolTable: SymbolTable) extends StrictLogging 
   /** `X$package.` wrappers that received at least one definition. */
   private val usedWrappers = mutable.LinkedHashSet.empty[String]
 
-  private def extractInternal(fileName: String, src: Source): Unit = {
+  private def extractInternal(fileName: String, src: Source, rootOwner: String): Unit = {
     val ovl = mutable.Map.empty[(String, String), Int]
     currentFileName = fileName
     usedWrappers.clear()
-    extractStats(src.stats, "_empty_/", ovl)
+    extractStats(src.stats, rootOwner, ovl)
     usedWrappers.foreach { w =>
       val shortName = w.split('/').last.stripSuffix(".")
       addSymbol(w, shortName, isType = false, Position.None)

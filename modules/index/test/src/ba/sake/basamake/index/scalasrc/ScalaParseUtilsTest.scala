@@ -62,4 +62,23 @@ class ScalaParseUtilsTest extends FunSuite {
   test("wrapper: file named exactly .sbt has no wrapper") {
     assertEquals(ScalaParseUtils.computeWrapper(".sbt", "_empty_/"), None)
   }
+
+  test("script style: bare statements between definitions parse") {
+    assert(parseOk("run.sc", "#!/usr/bin/env -S scala-cli shebang\n//> using scala 3.7.4\nval a = 1\nprintln(a)\ncase class C(n: Int)\nprintln(C(a))"))
+  }
+
+  test("script style: Scala 2 only syntax parses next to bare statements") {
+    assert(parseOk("run.sc", "var i = 0\ndo { i += 1 } while (i < 3)\nprintln(i)"))
+  }
+
+  test("scala style: bare statements stay an error") {
+    assert(!parseOk("Main.scala", "val a = 1\nprintln(a)"))
+  }
+
+  test("root owner: a script's wrapper class, as compiled when known") {
+    assertEquals(ScalaParseUtils.rootOwner("Main.scala", Nil), "_empty_/")
+    assertEquals(ScalaParseUtils.rootOwner("my-script.sc", Nil), "_empty_/my$minusscript$_#")
+    assertEquals(ScalaParseUtils.rootOwner("run.sc", List("sub/other$_#x.", "sub/run$_#x.")), "sub/run$_#")
+    assertEquals(ScalaParseUtils.rootOwner("run.sc", List("_empty_/run$_.x.")), "_empty_/run$_.")
+  }
 }

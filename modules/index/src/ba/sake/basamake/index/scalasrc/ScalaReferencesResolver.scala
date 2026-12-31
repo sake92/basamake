@@ -84,7 +84,7 @@ class ScalaReferencesResolver(symbolTable: SymbolTable) extends StrictLogging {
     hoisted.clear()
     scopeStack.clear()
     currentFileName = fileName
-    currentOwner = "_empty_/"
+    currentOwner = ScalaParseUtils.rootOwner(fileName, symbolTable.byPath(currentPath).map(_.symbol))
     methodsByPosition = symbolTable.byPath(currentPath).toList
       .filter(_.symbol.endsWith(")."))
       .groupMap(d => (d.range.startLine, d.range.startCharacter))(_.symbol)
