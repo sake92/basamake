@@ -2,7 +2,7 @@ package ba.sake.basamake.lsp
 
 import ba.sake.basamake.RepoRoot
 import munit.FunSuite
-import org.eclipse.lsp4j.DiagnosticSeverity
+import org.eclipse.lsp4j.{DiagnosticSeverity, Position, Range}
 import scala.jdk.CollectionConverters.*
 
 /** THE most important test in the project:
@@ -215,6 +215,37 @@ class LspIntegrationTest extends FunSuite {
       val inCall = os.read.lines(root / "Main.scala")(callLine).indexOf("Utils.add(") + "Utils.add(".length
       val help = client.signatureHelp("Main.scala", callLine, inCall)
       assert(help.exists(_.getSignatures.asScala.exists(_.getLabel.startsWith("add("))), s"expected the signature of add, got: $help")
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
+  test("quick fixes: compile error → missing members are implemented; an inferred type is inserted") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-quick-fixes")
+    val client = LspTestClient.start(root)
+    try {
+      client.initialize()
+      client.open("Main.scala")
+      client.awaitCompileSucceeded(ColdStartTimeoutSec)
+      os.write(root / "Shapes.scala", "")
+      client.open("Shapes.scala")
+      client.replaceAndSave("Shapes.scala",
+        """trait Shape { def area: Int }
+          |class Square extends Shape {
+          |  val side = 2
+          |}
+          |""".stripMargin)
+      val errors = client.awaitDiagnostics("Shapes.scala", _.nonEmpty, timeoutSec = 120)
+
+      val fixes = client.codeActions("Shapes.scala", errors.head.getRange, errors)
+      assertEquals(fixes.map(_.getTitle), List("Implement missing members"), errors.toString)
+      assert(fixes.head.getEdit.getChanges.asScala.values.flatMap(_.asScala).exists(_.getNewText.contains("def area: Int")))
+
+      val onSide = new Range(new Position(2, 7), new Position(2, 7))
+      assertEquals(client.codeActions("Shapes.scala", onSide).map(_.getTitle), List("Insert inferred type"))
+      assertEquals(client.codeActions("Shapes.scala", onSide, only = Some("refactor")).size, 1)
+      assertEquals(client.codeActions("Shapes.scala", onSide, only = Some("source.organizeImports")), Nil)
     } finally {
       client.close()
       BspProjectFixture.remove(root)

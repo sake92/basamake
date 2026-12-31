@@ -16,6 +16,7 @@ test your Scala and Java code, with any build tool that speaks BSP.
 
 **Write** Scala code
 - hover with types and documentation, code completion and parameter hints, from the compiler your build uses
+- quick fixes that implement missing members or insert the inferred type
 - formatting with scalafmt, using your project's version and rules
 
 **Build and run**

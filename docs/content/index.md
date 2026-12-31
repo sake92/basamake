@@ -37,6 +37,7 @@ test your Scala and Java code.
 | [Types and documentation](/explanation/navigation-and-indexing.html#hover-and-completion) | hover over a name | Scala |
 | [Code completion](/explanation/navigation-and-indexing.html#hover-and-completion) | type, or `Ctrl+Space` | Scala |
 | [Parameter hints](/explanation/navigation-and-indexing.html#hover-and-completion) | type `(` or `,` in a call, or `Ctrl+Shift+Space` | Scala |
+| [Quick fixes](/explanation/navigation-and-indexing.html#hover-and-completion): implement missing members, insert the inferred type | `Ctrl+.` | Scala |
 | [Format with scalafmt](/how-tos/format-code.html) | **Format Document**, or on save | Scala, `.sbt` |
 | [Run an app](/how-tos/run-an-app.html) | **▶ Run** above a main class | Scala, Java |
 | [Run tests](/how-tos/run-tests.html) | **▶ Test** above a suite or a test | Scala, Java |

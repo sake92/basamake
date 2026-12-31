@@ -10,10 +10,10 @@ import org.eclipse.lsp4j.services.*
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 import org.eclipse.lsp4j.jsonrpc.messages.{ResponseError, ResponseErrorCode}
 
-import ba.sake.basamake.index.{TestCase, TestCases}
+import ba.sake.basamake.index.{TestCase, TestCases, UntypedDefinitions}
 import ba.sake.basamake.index.{SymbolDefinition, InMemorySymbolTable, HoverProvider}
 import ba.sake.basamake.index.indexing.{WorkspaceIndex, IndexedSymbolTable, SourceJarIndexer}
-import ba.sake.basamake.bsp.{BspManager, BspWarmStart}
+import ba.sake.basamake.bsp.{BspManager, BspWarmStart, ScalaPresentationTarget}
 import ba.sake.basamake.config.BasamakeConfig
 import ba.sake.basamake.util.LoggingUtils
 
@@ -121,6 +121,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     completionOptions.setTriggerCharacters(java.util.List.of("."))
     capabilities.setCompletionProvider(completionOptions)
     capabilities.setSignatureHelpProvider(new SignatureHelpOptions(java.util.List.of("(", "[", ",")))
+    capabilities.setCodeActionProvider(new CodeActionOptions(QuickFixes.Kinds.asJava))
     // Advertise rename handling so VS Code sends didRenameFiles notifications.
     // MUST declare filters: vscode-languageclient only registers its
     // workspace/didRenameFiles listener when filters are present
@@ -606,6 +607,34 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       } yield result
       help.orNull
     }, navigationExecutor)
+
+  /** Clients ask on every cursor move, so the compiler is used only where there can be an action. */
+  override def codeAction(params: CodeActionParams)
+      : CompletableFuture[java.util.List[org.eclipse.lsp4j.jsonrpc.messages.Either[Command, CodeAction]]] = {
+    val uri = params.getTextDocument.getUri
+    // read before the next message can change it: the edits only fit this text
+    val document = filePath(uri).filter(_.ext == "scala").flatMap(path => Option(openDocumentTexts.get(path)).map(path -> _))
+    CompletableFuture.supplyAsync(() => {
+      val actions = document.toList.flatMap { (path, text) =>
+        val context = params.getContext
+        val cursor = params.getRange.getStart
+        val missing = Option.when(QuickFixes.isWanted(context, CodeActionKind.QuickFix))(QuickFixes.missingMembers(context)).flatten
+        val untyped = QuickFixes.isWanted(context, CodeActionKind.RefactorRewrite) &&
+          UntypedDefinitions.isAt(path.last, text, cursor.getLine, cursor.getCharacter)
+        val target = if (missing.isDefined || untyped) bspManager.scalaPresentationTargetFor(uri) else None
+        target.toList.flatMap { target =>
+          def editsAt(pos: Position)(edits: (ScalaPresentationTarget, URI, String, Int, Int) => List[TextEdit]) =
+            Some(edits(target, URI.create(uri), text, pos.getLine, pos.getCharacter)).filter(_.nonEmpty)
+          val implement = missing.flatMap { d =>
+            editsAt(d.getRange.getStart)(presentationHover.implementMembers).map(QuickFixes.implementMembers(uri, d, _))
+          }
+          val insertType = if (untyped) editsAt(cursor)(presentationHover.insertInferredType).map(QuickFixes.insertType(uri, _)) else None
+          implement.toList ++ insertType
+        }
+      }
+      actions.map(org.eclipse.lsp4j.jsonrpc.messages.Either.forRight[Command, CodeAction](_)).asJava
+    }, navigationExecutor)
+  }
 
   override def codeLens(params: CodeLensParams): CompletableFuture[java.util.List[? <: CodeLens]] =
     CompletableFuture.supplyAsync(() => {

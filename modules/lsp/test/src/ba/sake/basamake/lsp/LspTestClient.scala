@@ -169,6 +169,14 @@ final class LspTestClient private (
       Option(proxy.getTextDocumentService.signatureHelp(params).get(60, TimeUnit.SECONDS))
     }
 
+  /** Quick fixes at the start of `range`, with `diagnostics` as the ones the editor shows there. */
+  def codeActions(relPath: String, range: Range, diagnostics: List[Diagnostic] = Nil, only: Option[String] = None): List[CodeAction] = {
+    val context = new CodeActionContext(diagnostics.asJava)
+    only.foreach(kind => context.setOnly(java.util.List.of(kind)))
+    proxy.getTextDocumentService.codeAction(new CodeActionParams(new TextDocumentIdentifier(uriOf(relPath)), range, context))
+      .get(60, TimeUnit.SECONDS).asScala.toList.map(_.getRight)
+  }
+
   def codeLenses(relPath: String): List[CodeLens] =
     proxy.getTextDocumentService.codeLens(new CodeLensParams(new TextDocumentIdentifier(uriOf(relPath))))
       .get(60, TimeUnit.SECONDS).asScala.toList

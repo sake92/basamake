@@ -7,7 +7,7 @@ import scala.jdk.CollectionConverters.*
 import scala.jdk.OptionConverters.*
 import com.typesafe.scalalogging.StrictLogging
 import coursierapi.{Dependency, Fetch}
-import org.eclipse.lsp4j.{CompletionList, Hover, SignatureHelp}
+import org.eclipse.lsp4j.{CompletionList, Hover, SignatureHelp, TextEdit}
 import scala.meta.pc.{CancelToken, OffsetParams, PresentationCompiler, SymbolSearch}
 import ba.sake.basamake.bsp.ScalaPresentationTarget
 import PresentationCompilerHover.*
@@ -81,6 +81,31 @@ private[lsp] final class PresentationCompilerHover(
         case e: Throwable =>
           logger.debug(s"Presentation signature help failed for ${target.id} (Scala ${target.scalaVersion})", e)
           None
+      }
+    }
+  }
+
+  /** Adds the members that the class at the position has to implement; Nil when it has none. */
+  def implementMembers(target: ScalaPresentationTarget, uri: URI, text: String, line: Int, character: Int): List[TextEdit] =
+    edits(target, uri, text, line, character)(_.implementAbstractMembers(_))
+
+  /** Writes down the type of the definition whose name is at the position. */
+  def insertInferredType(target: ScalaPresentationTarget, uri: URI, text: String, line: Int, character: Int): List[TextEdit] =
+    edits(target, uri, text, line, character)(_.insertInferredType(_))
+
+  private def edits(target: ScalaPresentationTarget, uri: URI, text: String, line: Int, character: Int)(
+      request: (PresentationCompiler, OffsetParams) => CompletableFuture[java.util.List[TextEdit]]
+  ): List[TextEdit] = {
+    offsetAt(text, line, character).toList.flatMap { offset =>
+      try {
+        request(compilerFor(target).presentationCompiler, new SourceOffsetParams(uri, text, offset))
+          // longer than for hover: starting the compiler on a busy machine can take over 5s, and
+          // the action would be missing without a hint why
+          .get(15, TimeUnit.SECONDS).asScala.toList
+      } catch {
+        case e: Throwable =>
+          logger.debug(s"Presentation edits failed for ${target.id} (Scala ${target.scalaVersion})", e)
+          Nil
       }
     }
   }

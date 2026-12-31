@@ -199,6 +199,34 @@ class PresentationCompilerHoverTest extends FunSuite {
     }
   }
 
+  List("2.13.16", "3.3.6", "3.7.4", "3.9.0").foreach { version =>
+    test(s"missing members and inferred types are written in Scala $version") {
+      val library = if (version.startsWith("2.")) "scala-library" else "scala3-library_3"
+      val libraries = coursierapi.Fetch.create()
+        .addDependencies(coursierapi.Dependency.of("org.scala-lang", library, version))
+        .fetch().asScala.toList.map(file => os.Path(file.toPath))
+      val target = ScalaPresentationTarget("edits", version, libraries, Nil, Nil)
+      val source =
+        """trait Shape { def area: Int }
+          |class Square extends Shape {
+          |}
+          |object Main {
+          |  val answer = List(42)
+          |  val shape = new Shape {}
+          |}
+          |""".stripMargin
+      val hover = new PresentationCompilerHover(os.pwd)
+      try {
+        val uri = URI.create("file:///Edits.scala")
+        val inClass = hover.implementMembers(target, uri, source, line = 1, character = 6)
+        assert(inClass.exists(_.getNewText.contains("def area: Int = ???")), clues(inClass))
+        val inAnonymous = hover.implementMembers(target, uri, source, line = 5, character = 18)
+        assert(inAnonymous.exists(_.getNewText.contains("def area: Int = ???")), clues(inAnonymous))
+        assertEquals(hover.insertInferredType(target, uri, source, line = 4, character = 8).map(_.getNewText), List(": List[Int]"))
+      } finally hover.shutdown()
+    }
+  }
+
   private def writeSourceJar(jar: os.Path, entry: String, content: String): Unit = {
     val zip = new ZipOutputStream(new FileOutputStream(jar.toIO))
     try {

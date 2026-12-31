@@ -81,13 +81,15 @@ options, and your current unsaved editor buffer.
 - **Completion** suggests names and members valid at the cursor.
 - **Parameter hints** show the parameters of the method you are calling, with the current one
   highlighted. They appear when you type `(`, `[` or `,`.
+- **Quick fixes** implement the missing members of a class, once your build has reported
+  the error, and insert the inferred type of the `val`, `var` or `def` at the cursor.
 
 The presentation compiler is separate from the workspace index. If it is unavailable,
 navigation and references still use the index as usual.
 
 ### Availability
 
-Hover, completion and parameter hints need a working BSP target and a presentation-compiler artifact for its
+Hover, completion, parameter hints and quick fixes need a working BSP target and a presentation-compiler artifact for its
 exact Scala version. Scala 2 uses the version-matched `mtags` compiler; Scala 3 uses the
 presentation compiler published with that Scala version. They can be unavailable for an old,
 unpublished, or otherwise unsupported compiler version, or while its artifact cannot be
