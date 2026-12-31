@@ -193,7 +193,7 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
-  test("completion: real LSP request uses the active BSP target compiler") {
+  test("completion and signature help: real LSP request uses the active BSP target compiler") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-completion")
     val client = LspTestClient.start(root)
     try {
@@ -210,6 +210,11 @@ class LspIntegrationTest extends FunSuite {
       val labels = completions.getItems.asScala.map(_.getLabel).toSet
       assert(labels.exists(_.startsWith("add(")), s"expected add completion, got: $labels")
       assert(labels.exists(_.startsWith("message")), s"expected message completion, got: $labels")
+
+      val callLine = os.read.lines(root / "Main.scala").indexWhere(_.contains("Utils.add("))
+      val inCall = os.read.lines(root / "Main.scala")(callLine).indexOf("Utils.add(") + "Utils.add(".length
+      val help = client.signatureHelp("Main.scala", callLine, inCall)
+      assert(help.exists(_.getSignatures.asScala.exists(_.getLabel.startsWith("add("))), s"expected the signature of add, got: $help")
     } finally {
       client.close()
       BspProjectFixture.remove(root)

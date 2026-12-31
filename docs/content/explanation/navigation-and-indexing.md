@@ -79,13 +79,15 @@ options, and your current unsaved editor buffer.
 - **Hover** shows the inferred type or symbol signature, plus Scaladoc or Javadoc when the
   compiler can obtain it.
 - **Completion** suggests names and members valid at the cursor.
+- **Parameter hints** show the parameters of the method you are calling, with the current one
+  highlighted. They appear when you type `(`, `[` or `,`.
 
 The presentation compiler is separate from the workspace index. If it is unavailable,
 navigation and references still use the index as usual.
 
 ### Availability
 
-Hover and completion need a working BSP target and a presentation-compiler artifact for its
+Hover, completion and parameter hints need a working BSP target and a presentation-compiler artifact for its
 exact Scala version. Scala 2 uses the version-matched `mtags` compiler; Scala 3 uses the
 presentation compiler published with that Scala version. They can be unavailable for an old,
 unpublished, or otherwise unsupported compiler version, or while its artifact cannot be

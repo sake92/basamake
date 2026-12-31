@@ -15,7 +15,7 @@ test your Scala and Java code, with any build tool that speaks BSP.
 - file outline, workspace symbol search, and highlighted usages
 
 **Write** Scala code
-- hover with types and documentation, and code completion, from the compiler your build uses
+- hover with types and documentation, code completion and parameter hints, from the compiler your build uses
 - formatting with scalafmt, using your project's version and rules
 
 **Build and run**

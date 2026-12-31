@@ -18,5 +18,5 @@ Fast, lightweight Scala LSP server for everyday work: navigate, write, format, r
 
 ## Scope
 
-- In: navigation (definition, references, implementations, overridden members, outline, workspace symbols, highlights), Scala hover and completion through the target's presentation compiler, formatting with scalafmt, running main classes and tests, BSP diagnostics, multiple BSP servers per workspace, SemanticDB + source-parsing index, dependency/JDK symbol cache
+- In: navigation (definition, references, implementations, overridden members, outline, workspace symbols, highlights), Scala hover, completion and signature help through the target's presentation compiler, formatting with scalafmt, running main classes and tests, BSP diagnostics, multiple BSP servers per workspace, SemanticDB + source-parsing index, dependency/JDK symbol cache
 - Not supported yet: rename refactoring, debugging

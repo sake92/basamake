@@ -162,6 +162,13 @@ final class LspTestClient private (
       else new CompletionList(false, result.getLeft)
     }
 
+  /** Signature help at (line, character) — both 0-based. None when the server returns null. */
+  def signatureHelp(relPath: String, line: Int, char: Int): Option[SignatureHelp] =
+    measure("signatureHelp") {
+      val params = new SignatureHelpParams(new TextDocumentIdentifier(uriOf(relPath)), new Position(line, char))
+      Option(proxy.getTextDocumentService.signatureHelp(params).get(60, TimeUnit.SECONDS))
+    }
+
   def codeLenses(relPath: String): List[CodeLens] =
     proxy.getTextDocumentService.codeLens(new CodeLensParams(new TextDocumentIdentifier(uriOf(relPath))))
       .get(60, TimeUnit.SECONDS).asScala.toList

@@ -7,7 +7,7 @@ import scala.jdk.CollectionConverters.*
 import scala.jdk.OptionConverters.*
 import com.typesafe.scalalogging.StrictLogging
 import coursierapi.{Dependency, Fetch}
-import org.eclipse.lsp4j.{CompletionList, Hover}
+import org.eclipse.lsp4j.{CompletionList, Hover, SignatureHelp}
 import scala.meta.pc.{CancelToken, OffsetParams, PresentationCompiler, SymbolSearch}
 import ba.sake.basamake.bsp.ScalaPresentationTarget
 import PresentationCompilerHover.*
@@ -58,6 +58,28 @@ private[lsp] final class PresentationCompilerHover(
       } catch {
         case e: Throwable =>
           logger.debug(s"Presentation completion failed for ${target.id} (Scala ${target.scalaVersion})", e)
+          None
+      }
+    }
+  }
+
+  /** Parameters of the call around the cursor; None outside of calls. */
+  def signatureHelp(
+      target: ScalaPresentationTarget,
+      uri: URI,
+      text: String,
+      line: Int,
+      character: Int
+  ): Option[SignatureHelp] = {
+    offsetAt(text, line, character).flatMap { offset =>
+      try {
+        Option(compilerFor(target).presentationCompiler
+          .signatureHelp(new SourceOffsetParams(uri, text, offset))
+          .get(5, TimeUnit.SECONDS))
+          .filterNot(_.getSignatures.isEmpty)
+      } catch {
+        case e: Throwable =>
+          logger.debug(s"Presentation signature help failed for ${target.id} (Scala ${target.scalaVersion})", e)
           None
       }
     }

@@ -175,6 +175,30 @@ class PresentationCompilerHoverTest extends FunSuite {
     }
   }
 
+  List("2.13.16", "3.7.4", "3.9.0").foreach { version =>
+    test(s"signature help reports the parameters and the active one in Scala $version") {
+      val library = if (version.startsWith("2.")) "scala-library" else "scala3-library_3"
+      val libraries = coursierapi.Fetch.create()
+        .addDependencies(coursierapi.Dependency.of("org.scala-lang", library, version))
+        .fetch().asScala.toList.map(file => os.Path(file.toPath))
+      val target = ScalaPresentationTarget("signature-help", version, libraries, Nil, Nil)
+      val source =
+        """object Main {
+          |  def area(width: Int, height: Int): Int = width * height
+          |  val a = area(1, )
+          |}
+          |""".stripMargin
+      val hover = new PresentationCompilerHover(os.pwd)
+      try {
+        val uri = URI.create("file:///SignatureHelp.scala")
+        val help = hover.signatureHelp(target, uri, source, line = 2, character = 18)
+        assert(help.exists(_.getSignatures.get(0).getLabel.contains("width: Int, height: Int")), clues(help))
+        assertEquals(help.map(_.getActiveParameter.intValue), Some(1))
+        assertEquals(hover.signatureHelp(target, uri, source, line = 3, character = 1), None)
+      } finally hover.shutdown()
+    }
+  }
+
   private def writeSourceJar(jar: os.Path, entry: String, content: String): Unit = {
     val zip = new ZipOutputStream(new FileOutputStream(jar.toIO))
     try {

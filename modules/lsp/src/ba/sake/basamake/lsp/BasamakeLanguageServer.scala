@@ -120,6 +120,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     val completionOptions = new CompletionOptions()
     completionOptions.setTriggerCharacters(java.util.List.of("."))
     capabilities.setCompletionProvider(completionOptions)
+    capabilities.setSignatureHelpProvider(new SignatureHelpOptions(java.util.List.of("(", "[", ",")))
     // Advertise rename handling so VS Code sends didRenameFiles notifications.
     // MUST declare filters: vscode-languageclient only registers its
     // workspace/didRenameFiles listener when filters are present
@@ -590,6 +591,20 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       } yield result
       val result = completions.getOrElse(new CompletionList(false, java.util.Collections.emptyList()))
       org.eclipse.lsp4j.jsonrpc.messages.Either.forRight(result)
+    }, navigationExecutor)
+
+  override def signatureHelp(params: SignatureHelpParams): CompletableFuture[SignatureHelp] =
+    CompletableFuture.supplyAsync(() => {
+      val uri = params.getTextDocument.getUri
+      logger.debug(s"signatureHelp: $uri at ${params.getPosition.getLine}:${params.getPosition.getCharacter}")
+      bspManager.poke(uri, compile = false)
+      val help = for {
+        target <- bspManager.scalaPresentationTargetFor(uri)
+        path <- filePath(uri)
+        text <- Option(openDocumentTexts.get(path)).orElse(readText(path))
+        result <- presentationHover.signatureHelp(target, URI.create(uri), text, params.getPosition.getLine, params.getPosition.getCharacter)
+      } yield result
+      help.orNull
     }, navigationExecutor)
 
   override def codeLens(params: CodeLensParams): CompletableFuture[java.util.List[? <: CodeLens]] =

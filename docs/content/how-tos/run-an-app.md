@@ -13,6 +13,12 @@ If the same file belongs to several JVM build targets, for example two Scala
 versions, Basamake asks which one to run. Scala.js and Scala Native targets are
 not offered.
 
+## Pass program arguments
+
+Run **Basamake: Run with Arguments...** from the Command Palette, pick a main class
+of the current file, and type the arguments. Quote the ones with spaces: `--name "Ada Lovelace"`.
+Basamake suggests the same arguments the next time. **▶ Run** starts the app without arguments.
+
 ## When the button does not show up
 
 The build tool decides what is a main class, so the button appears only after
@@ -45,4 +51,4 @@ the BSP `buildTarget/jvmRunEnvironment` request; deder, sbt, Mill and Scala CLI 
 
 The app must run on Java 11 or newer.
 
-Debugging and program arguments are not supported yet.
+Debugging is not supported yet.
