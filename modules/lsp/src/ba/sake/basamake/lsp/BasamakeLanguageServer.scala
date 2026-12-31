@@ -364,7 +364,6 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     }
 
   private def offerBspInstall(candidate: BspInstallCandidate, uri: String): Unit = {
-    val tool = candidate.tool
     val root = candidate.root
     val markerKey = candidate.configKey(workspacePath)
     if (!bspManager.isInstallOfferBlacklisted(markerKey) && bspInstallOfferPending.add(root)) {
@@ -380,7 +379,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
           lspClient.showMessageRequest(request).thenAccept { choice =>
             if (choice != null && (choice.getTitle == compileOnChange.getTitle || choice.getTitle == externalCompile.getTitle)) {
               val autoCompile = choice.getTitle == compileOnChange.getTitle
-              Thread.ofVirtual().start(() => installBsp(tool, root, uri, autoCompile))
+              Thread.ofVirtual().start(() => installBsp(candidate, uri, autoCompile))
             } else if (choice != null && choice.getTitle == never.getTitle) {
               if (!bspManager.blacklistInstallOffer(markerKey)) {
                 logger.warn(s"Could not persist BSP-install offer dismissal for $markerKey")
@@ -399,20 +398,17 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     }
   }
 
-  private def installBsp(tool: BspBuildTool, root: os.Path, uri: String, autoCompile: Boolean): Unit = {
+  private def installBsp(candidate: BspInstallCandidate, uri: String, autoCompile: Boolean): Unit = {
     try {
-      BspInstaller.install(tool, root) match {
+      BspInstaller.install(candidate.tool, candidate.root) match {
         case Right(_) =>
-          if (bspManager.importInstalledBuild(uri, autoCompile)) {
-            client.foreach(_.showMessage(new MessageParams(MessageType.Info, s"BSP support installed for ${tool.displayName}.")))
-          } else {
-            client.foreach(_.showMessage(new MessageParams(MessageType.Warning,
-              s"${tool.displayName} completed, but no BSP configuration was found.")))
-          }
+          val foundConfig = bspManager.importInstalledBuild(uri, autoCompile)
+          client.foreach(_.showMessage(new MessageParams(if (foundConfig) MessageType.Info else MessageType.Warning,
+            candidate.installedMessage(workspacePath, foundConfig))))
         case Left(message) => client.foreach(_.showMessage(new MessageParams(MessageType.Error, message)))
       }
     } finally {
-      bspInstallOfferPending.remove(root)
+      bspInstallOfferPending.remove(candidate.root)
     }
   }
 

@@ -44,6 +44,13 @@ private[lsp] final case class BspInstallCandidate(
     s"$problem Install BSP support and import the build?"
   }
 
+  /** After running the build tool. A workspace can have several projects, so it says which one. */
+  def installedMessage(workspaceRoot: os.Path, foundConfig: Boolean): String = {
+    val folder = if (root == workspaceRoot) "the workspace root" else s"'${root.relativeTo(workspaceRoot)}'"
+    if (foundConfig) s"BSP support installed for ${tool.displayName} in $folder."
+    else s"${tool.displayName} completed, but no BSP configuration was found in $folder."
+  }
+
   /** Whether `file` already belongs to a BSP configuration: one inside of this project, or one
     * around it that this project is a part of. */
   def isSetUp(file: os.Path, workspaceRoot: os.Path): Boolean =

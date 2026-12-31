@@ -29,6 +29,15 @@ class BspInstallOfferTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
+  test("the message after an install says which folder") {
+    val root = os.root / "workspace"
+    def message(dir: os.Path, foundConfig: Boolean) =
+      BspInstallCandidate(BspBuildTool.Sbt, dir, os.rel / "build.sbt").installedMessage(root, foundConfig)
+    assertEquals(message(root / "hello" / "sbt", foundConfig = true), "BSP support installed for sbt in 'hello/sbt'.")
+    assertEquals(message(root, foundConfig = true), "BSP support installed for sbt in the workspace root.")
+    assertEquals(message(root / "sbt", foundConfig = false), "sbt completed, but no BSP configuration was found in 'sbt'.")
+  }
+
   test("detects deder, sbt, and mill markers") {
     val root = fixture("markers")
     try {
