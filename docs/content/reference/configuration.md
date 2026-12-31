@@ -56,7 +56,7 @@ Set it to `true` to get fresh compiler diagnostics as you edit. Keep it
 repeatedly triggers sbt. The BSP connection and target metadata remain active,
 but Basamake does not start builds, so it does not interfere with the process
 that owns compilation. Pending builds are discarded; a build already in progress
-may finish.
+may finish. When an sbt build changes, Basamake offers to reload it instead of doing so right away.
 
 With `autoCompile` disabled, the process that owns compilation must generate
 SemanticDB for navigation to follow its updates. If SemanticDB output is absent,

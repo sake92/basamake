@@ -30,6 +30,8 @@ class BspManager (
   private val imported = ConcurrentHashMap.newKeySet[BspConnection]()
   private val importCompileUris = new ConcurrentHashMap[BspConnection, java.util.Set[String]]()
   private val pendingImports = new ConcurrentHashMap[BspConnection, CompletableFuture[org.eclipse.lsp4j.MessageActionItem]]()
+  /** Builds whose reload was offered and not answered yet. */
+  private val offeredReloads = ConcurrentHashMap.newKeySet[BspConnection]()
   private val importExecutor = Executors.newVirtualThreadPerTaskExecutor()
   private val router = new BspRouter
   private var client: Option[LanguageClient] = None
@@ -73,6 +75,11 @@ class BspManager (
     onSemanticdbChanged = roots => {
       onAfterCompile(roots)
       if (runnablesListener.isDefined) connections.values().asScala.foreach(_.onExternalCompile(roots))
+    },
+    isBuildFile = path => connectionsOfBuildFile(path).nonEmpty,
+    onBuildFilesChanged = paths => {
+      logger.info(s"Build files changed: ${paths.toList.sorted.mkString(", ")}")
+      paths.flatMap(connectionsOfBuildFile).foreach(_.onBuildFilesChanged())
     }
   )
 
@@ -265,6 +272,38 @@ class BspManager (
     } finally { stateLock.unlock() }
     conn.foreach(resumeImport(_, uri, compileIfEmpty = true))
     conn.isDefined
+  }
+
+  /** The connections of the nearest build that `path` is a build file of. */
+  private def connectionsOfBuildFile(path: os.Path): List[BspConnection] = {
+    val enclosing = connections.values().asScala.toList.filter(c => path.startsWith(c.spec.workingDir))
+    val nearest = enclosing.map(_.spec.workingDir.segmentCount).maxOption
+    enclosing.filter(c => nearest.contains(c.spec.workingDir.segmentCount) && c.isBuildFile(path))
+  }
+
+  /** Reloads right away only if Basamake may compile: otherwise the user wants to decide when the
+    * build server works. */
+  override def onReloadNeeded(spec: BspConnectionSpec): Unit =
+    Option(connections.get(BspConnectionId(spec.path.toString))).foreach { conn =>
+      if (conn.compilesOnChange) conn.reloadBuild()
+      else if (offeredReloads.add(conn)) offerReload(conn)
+    }
+
+  private def offerReload(conn: BspConnection): Unit = {
+    val reload = new org.eclipse.lsp4j.MessageActionItem("Reload build")
+    val request = new org.eclipse.lsp4j.ShowMessageRequestParams()
+    request.setType(org.eclipse.lsp4j.MessageType.Info)
+    request.setMessage(s"The ${conn.spec.content.name} build has changed. Reload it, so that completion and diagnostics use the new version?")
+    request.setActions(java.util.List.of(reload, new org.eclipse.lsp4j.MessageActionItem("Not now")))
+    try client.foreach(_.showMessageRequest(request).whenComplete { (choice, _) =>
+      offeredReloads.remove(conn)
+      if (choice != null && choice.getTitle == reload.getTitle) conn.reloadBuild()
+    })
+    catch {
+      case e: Exception =>
+        offeredReloads.remove(conn)
+        logger.warn(s"Failed to offer a build reload: ${e.getMessage}", e)
+    }
   }
 
   /** Whether a discovered BSP configuration owns this URI. This deliberately
@@ -513,10 +552,7 @@ class BspManager (
 
   override def onTargetChanged(params: DidChangeBuildTarget, connId: BspConnectionId): Unit = {
     logger.debug(s"buildTargetDidChange: ${params.getChanges.size()} events")
-    Option(connections.get(connId)).foreach { conn =>
-      conn.onBuildReloaded()
-      conn.refreshDependencySources(BspConnection.changedTargetIds(params))
-    }
+    Option(connections.get(connId)).foreach(_.onBuildChanged())
   }
 
   override def onShowMessage(params: org.eclipse.lsp4j.MessageParams): Unit =
@@ -567,6 +603,24 @@ class BspManager (
     logToClient(org.eclipse.lsp4j.MessageType.Info,
       s"Connected to ${spec.content.name} — $targetCount build target(s)")
   }
+
+  override def onReloadStarted(spec: BspConnectionSpec): Unit = {
+    compileProgress.onReloadStart(BspConnectionId(spec.path.toString), spec.content.name)
+    logToClient(org.eclipse.lsp4j.MessageType.Info, s"Reloading the ${spec.content.name} build")
+  }
+
+  override def onReloadFinished(spec: BspConnectionSpec, error: Option[String]): Unit = {
+    compileProgress.onConnectionEnd(BspConnectionId(spec.path.toString))
+    error match {
+      case None => logToClient(org.eclipse.lsp4j.MessageType.Info, s"Reloaded the ${spec.content.name} build")
+      case Some(message) =>
+        logToClient(org.eclipse.lsp4j.MessageType.Error, s"Failed to reload the ${spec.content.name} build: $message")
+        client.foreach(_.showMessage(new org.eclipse.lsp4j.MessageParams(org.eclipse.lsp4j.MessageType.Error,
+          s"Failed to reload the ${spec.content.name} build: $message")))
+    }
+  }
+
+  override def onBuildRefreshed(spec: BspConnectionSpec): Unit = refreshSemanticdbWatches()
 
   private def refreshSemanticdbWatches(): Unit = {
     if (!shuttingDown.get()) {

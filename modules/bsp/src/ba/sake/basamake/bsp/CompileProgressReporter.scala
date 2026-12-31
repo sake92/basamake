@@ -57,7 +57,11 @@ class CompileProgressReporter extends StrictLogging {
   def onConnectionStart(connId: BspConnectionId, buildServerName: String): Unit =
     if (enabled && client.isDefined) begin(connId, startTokenFor(connId), s"Starting $buildServerName", None)
 
-  /** The build server started, or failed to. */
+  /** Shares the token with the start, as a build server that is starting cannot reload. */
+  def onReloadStart(connId: BspConnectionId, buildServerName: String): Unit =
+    if (enabled && client.isDefined) begin(connId, startTokenFor(connId), s"Reloading $buildServerName build", None)
+
+  /** The build server started or reloaded the build, or failed to. */
   def onConnectionEnd(connId: BspConnectionId): Unit = {
     val token = startTokenFor(connId)
     val wasActive = tokensOf(connId).remove(token)

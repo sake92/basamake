@@ -93,5 +93,6 @@
 | `modules/bsp/src/ba/sake/basamake/bsp/BspRouter.scala` | Two-phase URI routing (ground-truth + bootstrap heuristic) |
 | `modules/index/src/ba/sake/basamake/index/indexing/SourceJarIndexer.scala` | Dep/JDK sources cache (LMDB index, lazy unpack) |
 | `modules/index/src/ba/sake/basamake/index/indexing/IndexedSymbolTable.scala` | Read-only dep/JDK symbol lookups |
+| `examples/hello/sbt-codegen/` | Manual test of generated sources, macros and build reloads (see its README) |
 | `examples/hello/` | Manual-test project (VS Code extension; per-machine `.bsp` via README flow) |
 | `docs/content/` | User-facing docs (flatmark SSG; build via `scripts/build-docs.sh`) |

@@ -91,17 +91,6 @@ private[bsp] final class LaunchCache(file: os.Path) extends StrictLogging {
 
 private[bsp] object LaunchCache {
 
-  private val buildFileExtensions = Set("sbt", "mill", "pkl", "gradle", "kts", "properties")
-  /** Only in `project/` and `mill-build/`: elsewhere these are sources of the app. */
-  private val buildSourceExtensions = Set("scala", "java")
-  private val buildFileNames = Set("build.sc", "package.sc", "pom.xml", ".jvmopts", ".sbtopts", ".java-version", ".sdkmanrc", ".tool-versions",
-    ".mill-version", ".mill-jvm-version", ".mill-jvm-opts", ".mill-opts")
-
-  private def isBuildFile(path: Path, extensions: Set[String]): Boolean = {
-    val name = path.getFileName.toString
-    buildFileNames.contains(name) || extensions.contains(name.drop(name.lastIndexOf('.') + 1))
-  }
-
   /** Path, modification time and size of every input. Contents are not read, to keep it cheap. */
   def fingerprint(inputs: LaunchInputs): String = {
     val outputs = inputs.outputDirs.map(_.toNIO)
@@ -136,11 +125,11 @@ private[bsp] object LaunchCache {
   private def visitBuildFiles(inputs: LaunchInputs)(onFile: (Path, BasicFileAttributes) => Unit): Unit = {
     val outputs = inputs.outputDirs.map(_.toNIO)
     def withExtensions(extensions: Set[String])(path: Path, attrs: BasicFileAttributes): Unit =
-      if (isBuildFile(path, extensions)) onFile(path, attrs)
-    inputs.buildDirs.foreach(visit(_, 1, outputs)(withExtensions(buildFileExtensions)))
+      if (BuildFiles.hasBuildFileName(path, extensions)) onFile(path, attrs)
+    inputs.buildDirs.foreach(visit(_, 1, outputs)(withExtensions(BuildFiles.Extensions)))
     // sbt compiles the build itself into these
     inputs.buildTrees.foreach(dir => visit(dir, Int.MaxValue, List((dir / "target").toNIO, (dir / "project" / "target").toNIO))(
-      withExtensions(buildFileExtensions ++ buildSourceExtensions)
+      withExtensions(BuildFiles.Extensions ++ BuildFiles.SourceExtensions)
     ))
   }
 

@@ -95,6 +95,18 @@ options, and your current unsaved editor buffer.
 The presentation compiler is separate from the workspace index. If it is unavailable,
 navigation and references still use the index as usual.
 
+### Generated sources, macros and build changes
+
+Hover and completion see the other files of your project as they were last compiled. This includes
+generated sources and macros: once they are compiled, by Basamake or by your build tool, they are
+picked up. No reload of the window is needed.
+
+A change of the build itself, like a new dependency in `build.sbt` or a helper in `project/`,
+needs a reload of the build. Most build servers do this on their own. sbt has to be asked: with
+`autoCompile` Basamake reloads the build when its files change, otherwise it offers to.
+
+Completion inside `build.sbt` and `build.mill` is not supported.
+
 ### Availability
 
 Hover, completion, parameter hints and quick fixes need a working BSP target and a presentation-compiler artifact for its

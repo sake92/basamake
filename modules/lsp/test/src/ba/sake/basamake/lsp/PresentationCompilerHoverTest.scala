@@ -175,6 +175,42 @@ class PresentationCompilerHoverTest extends FunSuite {
     }
   }
 
+  List("2.13.16", "3.7.4").foreach { version =>
+    test(s"completion sees classes compiled after the Scala $version compiler was started") {
+      val classes = os.temp.dir(prefix = "pc-recompiled-")
+      def compile(name: String, body: String): Unit = {
+        val source = os.temp.dir(prefix = "pc-recompiled-src-") / s"$name.java"
+        os.write(source, s"package generated; public class $name { $body }")
+        val exitCode = javax.tools.ToolProvider.getSystemJavaCompiler.run(null, null, null, "-d", classes.toString, source.toString)
+        assertEquals(exitCode, 0)
+        os.remove.all(source / os.up)
+      }
+      val library = if (version.startsWith("2.")) "scala-library" else "scala3-library_3"
+      val libraries = coursierapi.Fetch.create()
+        .addDependencies(coursierapi.Dependency.of("org.scala-lang", library, version))
+        .fetch().asScala.toList.map(file => os.Path(file.toPath))
+      val target = ScalaPresentationTarget("recompiled", version, classes :: libraries, Nil, Nil)
+      val compiler = new PresentationCompilerHover(os.pwd)
+      def members(name: String): Set[String] = {
+        val line = s"  val x = generated.$name."
+        val result = compiler.complete(target, URI.create("file:///Recompiled.scala"), s"object Main {\n$line\n}\n", line = 1, character = line.length)
+        result.toList.flatMap(_.getItems.asScala).map(_.getLabel.takeWhile(_ != '(')).toSet
+      }
+      try {
+        compile("Existing", "public static int first() { return 1; }")
+        assert(members("Existing").contains("first"))
+        compile("Existing", "public static int first() { return 1; } public static int second() { return 2; }")
+        compile("Added", "public static int fresh() { return 3; }")
+        Thread.sleep(700) // the classpath is not checked on every request
+        assert(members("Existing").contains("second"), "a new member of a known class")
+        assert(members("Added").contains("fresh"), "a new class in a known package")
+      } finally {
+        compiler.shutdown()
+        os.remove.all(classes)
+      }
+    }
+  }
+
   List("2.13.16", "3.7.4", "3.9.0").foreach { version =>
     test(s"signature help reports the parameters and the active one in Scala $version") {
       val library = if (version.startsWith("2.")) "scala-library" else "scala3-library_3"

@@ -152,8 +152,15 @@ private[lsp] final class PresentationCompilerHover(
     compilers.clear()
   }
 
-  private def compilerFor(target: ScalaPresentationTarget): LoadedCompiler =
-    compilers.computeIfAbsent(CompilerKey(target), _ => newCompiler(target))
+  private def compilerFor(target: ScalaPresentationTarget): LoadedCompiler = {
+    val key = CompilerKey(target)
+    val loaded = compilers.computeIfAbsent(key, _ => newCompiler(target))
+    // after a change of the build, the module's previous compiler is of no use
+    compilers.keySet().asScala.toList.filter(k => k.id == key.id && k != key)
+      .foreach(k => Option(compilers.remove(k)).foreach(_.close()))
+    loaded.restartIfOutdated()
+    loaded
+  }
 
   private def newCompiler(target: ScalaPresentationTarget): LoadedCompiler = {
     val loader = new PresentationCompilerClassLoader(resolve(target), getClass.getClassLoader)
@@ -175,7 +182,8 @@ private[lsp] final class PresentationCompilerHover(
         compiler.newInstance(target.id, target.classpath.map(_.toNIO).asJava, target.options.asJava)
           .withWorkspace(workspaceRoot.toNIO)
           .withSearch(symbolSearch),
-        loader
+        loader,
+        target.classpath
       )
     } catch {
       case e: Throwable =>
@@ -259,10 +267,35 @@ private object PresentationCompilerHover {
       CompilerKey(target.id, target.scalaVersion, target.classpath, target.options, target.dependencySources)
   }
 
-  private final case class LoadedCompiler(
-      presentationCompiler: PresentationCompiler,
-      classLoader: URLClassLoader
+  private final class LoadedCompiler(
+      val presentationCompiler: PresentationCompiler,
+      classLoader: URLClassLoader,
+      classpath: List[os.Path]
   ) {
+    private val lock = new java.util.concurrent.locks.ReentrantLock()
+    private var classes = ClasspathStamp(classpath)
+    private var nextCheck = System.nanoTime()
+
+    /** A compiler never looks again at packages and classes it has read, so without a restart it misses
+      * what was compiled since, such as generated sources and macros. The files are checked, instead of
+      * waiting for the end of a compile, because other tools compile too, and modules depend on each other. */
+    def restartIfOutdated(): Unit = {
+      lock.lock()
+      try {
+        val start = System.nanoTime()
+        if (start - nextCheck >= 0) {
+          val current = ClasspathStamp(classpath)
+          if (current != classes) {
+            classes = current
+            presentationCompiler.restart()
+          }
+          val end = System.nanoTime()
+          // at most 5% of the time in a project with many classes
+          nextCheck = end + math.max(TimeUnit.MILLISECONDS.toNanos(500), 20 * (end - start))
+        }
+      } finally lock.unlock()
+    }
+
     def close(): Unit = {
       try presentationCompiler.shutdown()
       finally classLoader.close()

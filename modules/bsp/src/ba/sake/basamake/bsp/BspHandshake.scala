@@ -1,5 +1,6 @@
 package ba.sake.basamake.bsp
 
+import java.util.concurrent.CompletableFuture
 import scala.jdk.CollectionConverters.*
 import com.typesafe.scalalogging.StrictLogging
 import ch.epfl.scala.bsp4j.*
@@ -18,6 +19,17 @@ final case class HandshakeResult(
     javacOptions: JavacOptionsResult = new JavacOptionsResult(java.util.Collections.emptyList()),
     targets: WorkspaceBuildTargetsResult = new WorkspaceBuildTargetsResult(java.util.Collections.emptyList()),
     capabilities: BuildServerCapabilities = new BuildServerCapabilities()
+) {
+  def build: BuildDescription = BuildDescription(targets, sources, dependencySources, scalacOptions, javacOptions)
+}
+
+/** The build server's answers about the modules of the build. */
+final case class BuildDescription(
+    targets: WorkspaceBuildTargetsResult,
+    sources: SourcesResult,
+    dependencySources: DependencySourcesResult,
+    scalacOptions: ScalacOptionsResult,
+    javacOptions: JavacOptionsResult
 )
 
 /** What is known early in the handshake, enough to ask for main classes. */
@@ -107,63 +119,13 @@ object BspHandshake extends StrictLogging {
       remoteProxy.onBuildInitialized()
       logger.debug("onBuildInitialized sent")
 
-      logger.debug("Requesting workspaceBuildTargets...")
-      val targetsResult = await(remoteProxy.workspaceBuildTargets())
-      val targetIds = targetsResult.getTargets.asScala.map(_.getId).toList
-      // sbt's Scala-only BSP does not answer javacOptions, even with MethodNotFound.
-      // Query each language extension only for targets advertising that language.
-      def targetsFor(language: String): List[BuildTargetIdentifier] =
-        targetsResult.getTargets.asScala.filter(t => Option(t.getLanguageIds).exists(_.contains(language))).map(_.getId).toList
-      val scalaTargets = targetsFor("scala")
-      val javaTargets = targetsFor("java")
-      logger.debug(s"Found ${targetIds.size} build targets: ${targetIds.map(_.getUri).mkString(", ")}")
-
-      logger.debug("Requesting buildTargetSources...")
-      val sourcesParams = new SourcesParams(targetIds.asJava)
-      val sourcesFuture = remoteProxy.buildTargetSources(sourcesParams)
-
-      logger.debug("Requesting buildTargetDependencySources...")
-      val dependencySourcesParams = new DependencySourcesParams(targetIds.asJava)
-      val depSourcesFuture = remoteProxy.buildTargetDependencySources(dependencySourcesParams)
-
-      // Query language-specific options for SemanticDB target dirs. Either
-      // extension can be unsupported; source-only indexing remains available.
-      logger.debug("Requesting buildTargetScalacOptions and buildTargetJavacOptions...")
-      val scalacOptionsFuture = Option.when(scalaTargets.nonEmpty)(
-        remoteProxy.buildTargetScalacOptions(new ScalacOptionsParams(scalaTargets.asJava)))
-      val javacOptionsFuture = Option.when(javaTargets.nonEmpty)(
-        remoteProxy.buildTargetJavacOptions(new JavacOptionsParams(javaTargets.asJava)))
-
-      val sourcesResult = await(sourcesFuture)
-      logger.debug("buildTargetSources OK")
-      // Only after all handshake requests are sent: a receiver may ask for a
-      // compile, and servers that answer in order (sbt) would delay the handshake.
-      events.onHandshakeSources(HandshakeSources(remoteProxy, sourcesResult, targetsResult, capabilities), connId)
-
-      val dependencySourcesResult = await(depSourcesFuture)
-      logger.debug("buildTargetDependencySources OK")
-
-      val scalacOptionsResult = try {
-        scalacOptionsFuture.map(await).getOrElse(new ScalacOptionsResult(java.util.Collections.emptyList()))
-      } catch {
-        case e: BuildServerExitedException => throw e
-        case e: Exception =>
-          logger.debug(s"buildTargetScalacOptions failed (${e.getMessage}), continuing without scalacOptions")
-          new ScalacOptionsResult(java.util.Collections.emptyList())
+      // Only after all these requests are sent: a receiver may ask for a compile, and
+      // servers that answer in order (sbt) would delay the handshake.
+      val build = fetchBuild(remoteProxy, [T] => (response: CompletableFuture[T]) => await(response)) { (targets, sources) =>
+        events.onHandshakeSources(HandshakeSources(remoteProxy, sources, targets, capabilities), connId)
       }
-      logger.debug("buildTargetScalacOptions OK")
-
-      val javacOptionsResult = try {
-        javacOptionsFuture.map(await).getOrElse(new JavacOptionsResult(java.util.Collections.emptyList()))
-      } catch {
-        case e: BuildServerExitedException => throw e
-        case e: Exception =>
-          logger.debug(s"buildTargetJavacOptions failed (${e.getMessage}), continuing without javacOptions")
-          new JavacOptionsResult(java.util.Collections.emptyList())
-      }
-      logger.debug("buildTargetJavacOptions OK")
-
-      HandshakeResult(process, remoteProxy, sourcesResult, dependencySourcesResult, scalacOptionsResult, javacOptionsResult, targetsResult, capabilities)
+      HandshakeResult(process, remoteProxy, build.sources, build.dependencySources, build.scalacOptions, build.javacOptions,
+        build.targets, capabilities)
     } catch {
       case failure: Exception =>
         // a request to a process that is already gone fails with "Stream closed", which says nothing
@@ -181,6 +143,57 @@ object BspHandshake extends StrictLogging {
           catch { case _: Exception => bspFile.path.toString }
         throw new RuntimeException(BspHandshake.describeHandshakeFailure(e, timeoutSec, logDir, bspFileRel), e)
     }
+  }
+
+  /** Asks for everything we need to know about the build. Also used after the build has changed.
+    *
+    * @param onSources called when all requests are sent, and the targets and sources are known */
+  private[bsp] def fetchBuild(server: BuildServer, await: [T] => CompletableFuture[T] => T)(
+      onSources: (WorkspaceBuildTargetsResult, SourcesResult) => Unit
+  ): BuildDescription = {
+    logger.debug("Requesting workspaceBuildTargets...")
+    val targetsResult = await(server.workspaceBuildTargets())
+    val targetIds = targetsResult.getTargets.asScala.map(_.getId).toList
+    // sbt's Scala-only BSP does not answer javacOptions, even with MethodNotFound.
+    // Query each language extension only for targets advertising that language.
+    def targetsFor(language: String): List[BuildTargetIdentifier] =
+      targetsResult.getTargets.asScala.filter(t => Option(t.getLanguageIds).exists(_.contains(language))).map(_.getId).toList
+    val scalaTargets = targetsFor("scala")
+    val javaTargets = targetsFor("java")
+    logger.debug(s"Found ${targetIds.size} build targets: ${targetIds.map(_.getUri).mkString(", ")}")
+
+    logger.debug("Requesting sources, dependency sources and compiler options...")
+    val sourcesFuture = server.buildTargetSources(new SourcesParams(targetIds.asJava))
+    val depSourcesFuture = server.buildTargetDependencySources(new DependencySourcesParams(targetIds.asJava))
+    // Language-specific options have the SemanticDB target dirs. Either
+    // extension can be unsupported; source-only indexing remains available.
+    val scalacOptionsFuture = server match {
+      case s: ScalaBuildServer if scalaTargets.nonEmpty => Some(s.buildTargetScalacOptions(new ScalacOptionsParams(scalaTargets.asJava)))
+      case _ => None
+    }
+    val javacOptionsFuture = server match {
+      case s: JavaBuildServer if javaTargets.nonEmpty => Some(s.buildTargetJavacOptions(new JavacOptionsParams(javaTargets.asJava)))
+      case _ => None
+    }
+    def optional[T](name: String, response: Option[CompletableFuture[T]], empty: T): T =
+      try response.map(await(_)).getOrElse(empty)
+      catch {
+        case e: BuildServerExitedException => throw e
+        case e: InterruptedException => throw e
+        case e: Exception =>
+          logger.debug(s"$name failed (${e.getMessage}), continuing without it")
+          empty
+      }
+
+    val sourcesResult = await(sourcesFuture)
+    logger.debug("buildTargetSources OK")
+    onSources(targetsResult, sourcesResult)
+    val dependencySourcesResult = await(depSourcesFuture)
+    logger.debug("buildTargetDependencySources OK")
+    val scalacOptions = optional("buildTargetScalacOptions", scalacOptionsFuture, new ScalacOptionsResult(java.util.Collections.emptyList()))
+    val javacOptions = optional("buildTargetJavacOptions", javacOptionsFuture, new JavacOptionsResult(java.util.Collections.emptyList()))
+    logger.debug("Compiler options OK")
+    BuildDescription(targetsResult, sourcesResult, dependencySourcesResult, scalacOptions, javacOptions)
   }
 
   private def isIOFailure(e: Throwable): Boolean =

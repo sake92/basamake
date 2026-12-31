@@ -130,6 +130,18 @@ class BspConnection (
       pendingCompileTargets.clear()
     }
   }
+  /** The build server announced a change that we did not read yet. */
+  private val refreshRequested = new java.util.concurrent.atomic.AtomicBoolean(false)
+  /** Build files changed while the build server was starting. */
+  @volatile private var buildFilesChangedAtStart = false
+  /** Targets compiled by us since the start. */
+  private val compiledTargets = ConcurrentHashMap.newKeySet[BuildTargetIdentifier]()
+  /** Serializes reloads and refreshes of the build. */
+  private val buildExecutor = Executors.newSingleThreadScheduledExecutor((r: Runnable) => {
+    val t = new Thread(r, "basamake-bsp-build")
+    t.setDaemon(true)
+    t
+  })
   /** Serializes compiles on this connection (sbt can only run one build at a time). */
   private val compileExecutor = Executors.newSingleThreadScheduledExecutor((r: Runnable) => {
     val t = new Thread(r, "basamake-bsp-compile")
@@ -186,6 +198,8 @@ class BspConnection (
     } finally {
       spawnLock.unlock()
     }
+    if (refreshRequested.get()) scheduleRefresh()
+    if (buildFilesChangedAtStart) onBuildFilesChanged()
     drainPendingCompiles()         // outside spawnLock — BSP is alive now
   }
 
@@ -294,6 +308,7 @@ class BspConnection (
       val startTime = System.currentTimeMillis()
       val idsStr = targetIds.map(_.getUri).mkString(", ")
       logger.info(s"Compile start: $idsStr")
+      compiledTargets.addAll(targetIds.asJava)
       try {
         val result = compile(buildServer.get, targetIds).get()
         val took = System.currentTimeMillis() - startTime
@@ -597,15 +612,13 @@ class BspConnection (
               .flatMap(i => Option(i.getResources).toList.flatMap(_.asScala)).flatMap(BspConnection.toPath)
           else Nil
         val baseDirs = modules.toList.flatMap(targets.get).flatMap(t => Option(t.getBaseDirectory)).flatMap(BspConnection.toPath)
-        val buildDirs = (sourceDirs ++ baseDirs).flatMap { dir =>
-          Iterator.iterate(dir)(_ / os.up).takeWhile(_.startsWith(spec.workingDir))
-        }
+        val buildDirs = foldersUpToRoot(sourceDirs ++ baseDirs).toList
         Option.when(sourceDirs.nonEmpty)(LaunchInputs(
           modules = modules.map(_.getUri).toList.sorted,
           // deder reports no resources, and a missing folder can be added later
           dirs = (sourceDirs ++ resources ++ sourceDirs.filter(d => d != spec.workingDir && d.startsWith(spec.workingDir)).map(_ / os.up / "resources")).distinct,
           buildDirs = (spec.workingDir :: buildDirs).distinct,
-          buildTrees = List(spec.workingDir / "project", spec.workingDir / "mill-build"),
+          buildTrees = BuildFiles.trees(spec.workingDir),
           outputDirs = classDirectoryByTarget.values.toList.distinct,
           buildServer = spec.content.argv
         ))
@@ -640,6 +653,7 @@ class BspConnection (
       pendingCompileUris.clear()
       pendingCompileTargets.clear()
       compileExecutor.shutdownNow()
+      buildExecutor.shutdownNow()
       tryGracefulShutdown()
       killTree()
       // process/buildServer are dead — drop the references
@@ -651,23 +665,35 @@ class BspConnection (
   }
 
   private def spawnAndHandshake(): Unit = {
+    refreshRequested.set(false)
+    buildFilesChangedAtStart = false
     onBuildReloaded()
     val result = spawnFn()
     process = Some(result.process)
     buildServer = Some(result.buildServer)
-    sourceRootDirByTarget = BspConnection.sourceRootDirByTarget(result.scalacOptions, result.javacOptions, spec.workingDir)
-    sourceDirsByTarget = BspConnection.extractTargetSourceDirs(result.sources)
-    classDirectoryByTarget = BspConnection.extractTargetClassDir(result.scalacOptions, result.javacOptions)
-    semanticdbDirByTarget = BspConnection.extractTargetSemanticdbDir(result.scalacOptions, result.javacOptions, classDirectoryByTarget)
-    // Seed from the deps persisted in this connection's data.json (previous
-    // sessions), then merge the fresh handshake result — servers intermittently
-    // return empty DependencySourcesResult, which must never wipe known deps.
-    val freshDeps = BspConnection.extractTargetDependencySources(result.dependencySources)
-    dependencySourcesByTarget = BspConnection.mergeDeps(loadPersistedDependencySources(), freshDeps)
-    scalaVersionByTarget = BspConnection.extractScalaVersions(result.targets)
-    scalacOptionsByTarget = BspConnection.scalacOptionsByTarget(result.scalacOptions)
     capabilities = result.capabilities
-    targetsById = BspConnection.targetsById(result.targets)
+    // Seed from the deps persisted in this connection's data.json (previous sessions)
+    dependencySourcesByTarget = loadPersistedDependencySources()
+    applyBuild(result.build, keepKnown = false)
+  }
+
+  /** @param keepKnown a target that is still there keeps what the server did not answer this time */
+  private def applyBuild(build: BuildDescription, keepKnown: Boolean): Unit = {
+    val targets = BspConnection.targetsById(build.targets)
+    def updated[T](known: Map[BuildTargetIdentifier, T], fresh: Map[BuildTargetIdentifier, T]): Map[BuildTargetIdentifier, T] =
+      if (keepKnown) known.filter((tid, _) => targets.contains(tid)) ++ fresh else fresh
+    sourceRootDirByTarget = updated(sourceRootDirByTarget, BspConnection.sourceRootDirByTarget(build.scalacOptions, build.javacOptions, spec.workingDir))
+    sourceDirsByTarget = updated(sourceDirsByTarget, BspConnection.extractTargetSourceDirs(build.sources))
+    classDirectoryByTarget = updated(classDirectoryByTarget, BspConnection.extractTargetClassDir(build.scalacOptions, build.javacOptions))
+    semanticdbDirByTarget = updated(semanticdbDirByTarget,
+      BspConnection.extractTargetSemanticdbDir(build.scalacOptions, build.javacOptions, classDirectoryByTarget))
+    // Servers intermittently return empty DependencySourcesResult, which must never wipe known deps.
+    val freshDeps = BspConnection.extractTargetDependencySources(build.dependencySources)
+    val knownDeps = if (keepKnown) dependencySourcesByTarget.filter((tid, _) => targets.contains(tid)) else dependencySourcesByTarget
+    dependencySourcesByTarget = BspConnection.mergeDeps(knownDeps, freshDeps)
+    scalaVersionByTarget = updated(scalaVersionByTarget, BspConnection.extractScalaVersions(build.targets))
+    scalacOptionsByTarget = updated(scalacOptionsByTarget, BspConnection.scalacOptionsByTarget(build.scalacOptions))
+    targetsById = targets
   }
 
   private def drainPendingCompiles(): Unit = {
@@ -837,24 +863,99 @@ class BspConnection (
     }
   }
 
-  /** Re-request dependency sources for `tids` and merge (non-empty only — an
-    * empty result keeps the existing deps). Re-fires the dep hook and persists
-    * data.json when anything actually changed. */
-  private[bsp] def refreshDependencySources(tids: List[BuildTargetIdentifier]): Unit = {
-    if (buildServer.isEmpty) return
-    try {
-      val result = buildServer.get.buildTargetDependencySources(new DependencySourcesParams(tids.asJava))
-        .get(5, TimeUnit.SECONDS)
-      val fresh = BspConnection.extractTargetDependencySources(result)
-      val merged = BspConnection.mergeDeps(dependencySourcesByTarget, fresh)
-      if (merged != dependencySourcesByTarget) {
-        dependencySourcesByTarget = merged
-        logger.info(s"Refreshed dependency sources for ${fresh.size} target(s)")
-        notifyDependencySources()
-        writeTargetData()
+  // ---- changes of the build ----
+
+  def compilesOnChange: Boolean = autoCompile
+
+  /** Whether `path` defines the build of this connection. */
+  def isBuildFile(path: os.Path): Boolean = {
+    val baseDirs = targetsById.values.flatMap(t => Option(t.getBaseDirectory)).flatMap(BspConnection.toPath)
+    val sourceDirs = sourceDirsByTarget.values.flatten.flatMap(BspConnection.toPath)
+    BuildFiles.isBuildFile(path, spec.workingDir, foldersUpToRoot(baseDirs ++ sourceDirs).toSet)
+  }
+
+  private def foldersUpToRoot(dirs: Iterable[os.Path]): Iterable[os.Path] =
+    dirs.flatMap(dir => Iterator.iterate(dir)(_ / os.up).takeWhile(_.startsWith(spec.workingDir)))
+
+  /** Files of the build changed on disk. Only matters to servers like sbt, which use the old build until
+    * they are asked to reload it, and never send `buildTarget/didChange`. */
+  def onBuildFilesChanged(): Unit = {
+    // it may have read the old files already
+    if (spawning) buildFilesChangedAtStart = true
+    if (alive && !closed && !stopped) {
+      val canReload = java.lang.Boolean.TRUE == capabilities.getCanReload
+      val tellsChanges = java.lang.Boolean.TRUE == capabilities.getBuildTargetChangedProvider
+      if (canReload && !tellsChanges) events.onReloadNeeded(spec)
+    }
+  }
+
+  /** The build server says that its build changed. Does not block: this is called on the thread that
+    * reads its answers. */
+  def onBuildChanged(): Unit = {
+    onBuildReloaded()
+    if (refreshRequested.compareAndSet(false, true) && alive) scheduleRefresh()
+  }
+
+  private def scheduleRefresh(): Unit =
+    onBuildExecutor(debounceMs) {
+      if (alive && refreshRequested.getAndSet(false)) {
+        try refreshBuild()
+        catch { case e: Exception => logger.warn(s"Failed to refresh the build of ${spec.content.name}: ${e.getMessage}") }
       }
-    } catch {
-      case e: Exception => logger.debug(s"dependencySources refresh failed: ${e.getMessage}")
+    }
+
+  /** Asks the build server to load the build again, then reads the result. Does not block. */
+  def reloadBuild(): Unit = onBuildExecutor(0) {
+    buildServer.filter(_ => alive).foreach { server =>
+      val startedAt = System.currentTimeMillis() // an edit during the reload is newer than the loaded build
+      events.onReloadStarted(spec)
+      val error = try {
+        awaitWhileAlive(server.workspaceReload())
+        buildLoadedAt = startedAt
+        refreshRequested.set(false)
+        refreshBuild()
+        None
+      } catch {
+        case e: Exception =>
+          logger.warn(s"Failed to reload the build of ${spec.content.name}", e)
+          val cause = BspConnection.unwrap(e)
+          Some(Option(cause.getMessage).getOrElse(cause.getClass.getSimpleName))
+      }
+      events.onReloadFinished(spec, error)
+      // their errors can be due to the old build
+      if (error.isEmpty) scheduleCompiles(compiledTargets.asScala.toList.filter(targetsById.contains))
+    }
+  }
+
+  private def onBuildExecutor(delayMs: Long)(body: => Unit): Unit =
+    try buildExecutor.schedule((() => body): Runnable, delayMs, TimeUnit.MILLISECONDS)
+    catch { case _: RejectedExecutionException => () } // shutting down
+
+  /** Pending requests are never completed when the process dies. */
+  private def awaitWhileAlive[T](response: CompletableFuture[T]): T = {
+    val exited = process.map(_.onExit()).getOrElse(new CompletableFuture[java.lang.Process]())
+    CompletableFuture.anyOf(response, exited).get(spec.handshakeTimeoutSec, TimeUnit.SECONDS)
+    if (response.isDone) response.get()
+    else throw new java.io.IOException("the build server exited")
+  }
+
+  /** Reads the modules, their sources, dependencies and compiler options again. */
+  private[bsp] def refreshBuild(): Unit = buildServer.filter(_ => alive).foreach { server =>
+    // not under the lock, so that a restart does not have to wait for a busy server
+    val build = BspHandshake.fetchBuild(server, [T] => (response: CompletableFuture[T]) => awaitWhileAlive(response))((_, _) => ())
+    val previousDeps = dependencySourcesByTarget
+    spawnLock.lock()
+    val applied = try {
+      // servers without a valid build can answer with no targets
+      val usable = alive && buildServer.contains(server) && !build.targets.getTargets.isEmpty
+      if (usable) applyBuild(build, keepKnown = true)
+      usable
+    } finally { spawnLock.unlock() }
+    if (applied) {
+      logger.info(s"Refreshed the build of ${spec.content.name}: ${targetsById.size} target(s)")
+      if (dependencySourcesByTarget != previousDeps) notifyDependencySources()
+      events.onBuildRefreshed(spec)
+      onAfterCompile(semanticdbDirByTarget.keySet.toList)
     }
   }
 
@@ -943,14 +1044,6 @@ object BspConnection {
     freshDeps.foldLeft(oldDeps) { case (acc, (tid, paths)) =>
       if (paths.nonEmpty) acc.updated(tid, paths) else acc
     }
-
-  /** Target ids of a DidChangeBuildTarget event, excluding DELETED ones
-    * (deleted targets have nothing worth re-asking about). */
-  private[bsp] def changedTargetIds(params: DidChangeBuildTarget): List[BuildTargetIdentifier] =
-    Option(params.getChanges).toList.flatMap(_.asScala)
-      .filterNot(c => c.getKind == BuildTargetEventKind.DELETED)
-      .map(_.getTarget)
-      .distinct
 
   /** True when the exception (possibly ExecutionException-wrapped from future.get)
     * indicates the BSP stream is closed — i.e. a real error, not a busy server. */

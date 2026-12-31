@@ -23,6 +23,13 @@ trait BspEvents {
   def onConnectionSucceeded(spec: BspConnectionSpec, targetCount: Int): Unit = ()
   def onConnectionFailed(spec: BspConnectionSpec, error: String): Unit = ()
 
+  // Files of the build changed, and the server neither noticed nor can tell us: it has to be asked to reload.
+  def onReloadNeeded(spec: BspConnectionSpec): Unit = ()
+  def onReloadStarted(spec: BspConnectionSpec): Unit = ()
+  def onReloadFinished(spec: BspConnectionSpec, error: Option[String]): Unit = ()
+  // Targets, sources or compiler options were read again, after the build changed.
+  def onBuildRefreshed(spec: BspConnectionSpec): Unit = ()
+
   // Mid-handshake: targets and sources are known, but the slower requests (dependency
   // sources, compiler options) may still take minutes if the server is busy compiling.
   def onHandshakeSources(sources: HandshakeSources, connId: BspConnectionId): Unit = ()

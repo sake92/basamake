@@ -13,7 +13,9 @@ final class BspWatcher(
     onGitignoreChanged: () => Unit,
     onBspFilesChanged: Set[os.Path] => Unit,
     onConfigChanged: () => Unit,
-    onSemanticdbChanged: List[SemanticdbDirs] => Unit = _ => ()
+    onSemanticdbChanged: List[SemanticdbDirs] => Unit = _ => (),
+    isBuildFile: os.Path => Boolean = _ => false,
+    onBuildFilesChanged: Set[os.Path] => Unit = _ => ()
 ) extends StrictLogging {
 
   private val DebounceMs = 500L
@@ -27,6 +29,7 @@ final class BspWatcher(
   private val lock = new ReentrantLock()
   private var pendingBspChanges: Set[os.Path] = Set.empty
   private var pendingSemanticdbRoots: Set[SemanticdbDirs] = Set.empty
+  private var pendingBuildFiles: Set[os.Path] = Set.empty
   private var pendingDebounceTask: Option[ScheduledFuture[?]] = None
   private var stopped = false
   private var watchRoots: List[os.Path] = List(workspaceRoot)
@@ -90,6 +93,7 @@ final class BspWatcher(
       pendingDebounceTask = None
       pendingBspChanges = Set.empty
       pendingSemanticdbRoots = Set.empty
+      pendingBuildFiles = Set.empty
       debounceExecutor.shutdownNow()
       watcher.stop()
     } finally lock.unlock()
@@ -106,19 +110,21 @@ final class BspWatcher(
           (path.startsWith(semanticdbTree(root)) && (path.ext == "semanticdb" || os.isDir(path) || !os.exists(path)))
       }
     }.toSet
-    if (changedBspFiles.nonEmpty || affectedRoots.nonEmpty) enqueue(changedBspFiles, affectedRoots)
+    val buildFiles = watched.filter(isBuildFile)
+    if (changedBspFiles.nonEmpty || affectedRoots.nonEmpty || buildFiles.nonEmpty) enqueue(changedBspFiles, affectedRoots, buildFiles)
   }
 
-  private def enqueue(bspFiles: Set[os.Path], roots: Set[SemanticdbDirs]): Unit = {
+  private def enqueue(bspFiles: Set[os.Path], roots: Set[SemanticdbDirs], buildFiles: Set[os.Path] = Set.empty): Unit = {
     lock.lock()
     try {
       if (stopped) return
       pendingBspChanges ++= bspFiles
       pendingSemanticdbRoots ++= roots
+      pendingBuildFiles ++= buildFiles
       pendingDebounceTask.foreach(_.cancel(false))
       val task: Runnable = () => {
         lock.lock()
-        val (bspBatch, semBatch) = try {
+        val (bspBatch, semBatch, buildBatch) = try {
           // An external clean can delete the ancestor we were watching. Promote
           // that watch to a surviving ancestor before awaiting rebuilt outputs.
           if (!stopped && watchRoots.exists(p => !os.isDir(p))) {
@@ -130,15 +136,20 @@ final class BspWatcher(
             watcher.setRoots(surviving)
             watchRoots = surviving
           }
-          val batch = (pendingBspChanges, pendingSemanticdbRoots.intersect(semanticdbRoots.toSet))
+          val batch = (pendingBspChanges, pendingSemanticdbRoots.intersect(semanticdbRoots.toSet), pendingBuildFiles)
           pendingBspChanges = Set.empty
           pendingSemanticdbRoots = Set.empty
+          pendingBuildFiles = Set.empty
           pendingDebounceTask = None
           batch
         } finally lock.unlock()
         if (bspBatch.nonEmpty) {
           try onBspFilesChanged(bspBatch)
           catch { case e: Exception => logger.error(s"Failed to process BSP changes: ${e.getMessage}", e) }
+        }
+        if (buildBatch.nonEmpty) {
+          try onBuildFilesChanged(buildBatch)
+          catch { case e: Exception => logger.error(s"Failed to process build changes: ${e.getMessage}", e) }
         }
         if (semBatch.nonEmpty && !Thread.currentThread().isInterrupted) {
           try onSemanticdbChanged(semBatch.toList)

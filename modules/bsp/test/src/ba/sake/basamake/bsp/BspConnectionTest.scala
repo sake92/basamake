@@ -716,24 +716,6 @@ class BspConnectionTest extends FunSuite {
     assertEquals(BspConnection.mergeDeps(oldDeps, Map(tid -> fresh)), Map(tid -> fresh), "non-empty fresh wins")
   }
 
-  test("changedTargetIds excludes DELETED events") {
-    val t1 = new BuildTargetIdentifier("//a")
-    val t2 = new BuildTargetIdentifier("//b")
-    val t3 = new BuildTargetIdentifier("//c")
-    def event(tid: BuildTargetIdentifier, kind: BuildTargetEventKind): BuildTargetEvent = {
-      val e = new BuildTargetEvent(tid)
-      e.setKind(kind)
-      e
-    }
-    val params = new DidChangeBuildTarget(java.util.List.of(
-      event(t1, BuildTargetEventKind.CHANGED),
-      event(t2, BuildTargetEventKind.CREATED),
-      event(t3, BuildTargetEventKind.DELETED)
-    ))
-    assertEquals(BspConnection.changedTargetIds(params), List(t1, t2))
-    assertEquals(BspConnection.changedTargetIds(new DidChangeBuildTarget(java.util.Collections.emptyList())), Nil)
-  }
-
   test("handshake with empty dependencySources keeps persisted deps (never-accept-empty)") {
     val root = os.temp.dir(prefix = "bsp-merge-test-")
     try {
@@ -784,7 +766,7 @@ class BspConnectionTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
-  test("refreshDependencySources: non-empty result updates map, re-fires sink, persists data.json") {
+  test("refreshBuild: non-empty result updates map, re-fires sink, persists data.json") {
     val root = os.temp.dir(prefix = "bsp-refresh-test-")
     try {
       val spec = BspConnectionSpec(
@@ -800,8 +782,10 @@ class BspConnectionTest extends FunSuite {
         override def onDependencySources(depsByTarget: Map[BuildTargetIdentifier, List[os.Path]]): Unit = capturedDeps.add(depsByTarget)
       }
       // handshake result is pre-built (empty deps); the mock server is only
-      // consulted by refreshDependencySources — returns POPULATED deps there
+      // consulted by refreshBuild — returns POPULATED deps there
       val server = new MockBuildServer {
+        override def workspaceBuildTargets() = CompletableFuture.completedFuture(new WorkspaceBuildTargetsResult(java.util.List.of(
+          new BuildTarget(tid, java.util.Collections.emptyList(), java.util.Collections.emptyList(), java.util.Collections.emptyList(), new BuildTargetCapabilities()))))
         override def buildTargetDependencySources(p: DependencySourcesParams): CompletableFuture[DependencySourcesResult] =
           CompletableFuture.completedFuture(new DependencySourcesResult(java.util.List.of(
             new DependencySourcesItem(tid, java.util.List.of("file:///cache/lib9-1.0-sources.jar")))))
@@ -823,7 +807,7 @@ class BspConnectionTest extends FunSuite {
       conn.ensureConnected()
       assertEquals(capturedDeps.size(), 0, "empty handshake result must NOT fire the sink")
 
-      conn.refreshDependencySources(List(tid))
+      conn.refreshBuild()
 
       assertEquals(capturedDeps.size(), 1, "refresh must re-fire the sink with the merged map")
       assertEquals(capturedDeps.asScala.last(tid), List(os.Path("/cache/lib9-1.0-sources.jar")))
@@ -834,7 +818,7 @@ class BspConnectionTest extends FunSuite {
     } finally os.remove.all(root)
   }
 
-  test("refreshDependencySources with empty result keeps existing deps (no sink re-fire)") {
+  test("refreshBuild with empty dependency sources keeps existing deps (no sink re-fire)") {
     val root = os.temp.dir(prefix = "bsp-refresh-empty-test-")
     try {
       val spec = BspConnectionSpec(
@@ -850,8 +834,10 @@ class BspConnectionTest extends FunSuite {
         override def onDependencySources(depsByTarget: Map[BuildTargetIdentifier, List[os.Path]]): Unit = capturedDeps.add(depsByTarget)
       }
       // handshake result is pre-built with POPULATED deps; the mock server is only
-      // consulted by refreshDependencySources — returns EMPTY there
+      // consulted by refreshBuild — returns EMPTY there
       val server = new MockBuildServer {
+        override def workspaceBuildTargets() = CompletableFuture.completedFuture(new WorkspaceBuildTargetsResult(java.util.List.of(
+          new BuildTarget(tid, java.util.Collections.emptyList(), java.util.Collections.emptyList(), java.util.Collections.emptyList(), new BuildTargetCapabilities()))))
         override def buildTargetDependencySources(p: DependencySourcesParams): CompletableFuture[DependencySourcesResult] =
           CompletableFuture.completedFuture(new DependencySourcesResult(java.util.Collections.emptyList()))
       }
@@ -875,7 +861,7 @@ class BspConnectionTest extends FunSuite {
       assertEquals(capturedDeps.asScala.last(tid), List(os.Path("/cache/lib5-1.0-sources.jar")))
 
       // refresh returns EMPTY → nothing changes, no sink re-fire
-      conn.refreshDependencySources(List(tid))
+      conn.refreshBuild()
 
       assertEquals(capturedDeps.size(), 1, "empty refresh must not re-fire the sink")
       assertEquals(capturedDeps.asScala.last(tid), List(os.Path("/cache/lib5-1.0-sources.jar")),

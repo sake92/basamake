@@ -14,6 +14,7 @@ Open a file of each project and accept the import that Basamake offers.
 |---|---|---|
 | `hello-deder` | munit, ScalaTest, utest | `Greeter` (mainargs, subcommands) |
 | `sbt` | munit, ScalaTest, weaver, ZIO Test | `repeat` (`@main` with typed parameters) |
+| `sbt-codegen` | - | `planets` (generated sources and macros, see its README) |
 | `mill` | utest, weaver | `Calculator` (by hand) |
 | `scalacli` | munit, ScalaTest | `Files` (scopt), `greet.sc` (a script) |
 
