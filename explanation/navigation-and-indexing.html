@@ -76,6 +76,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
    <h2 id="implementations">Implementations<a href="#implementations" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p><strong>Go to implementations</strong> works on traits, classes and their members, in Scala and Java. In VS Code, a lens such as <strong>3 implementations</strong> is shown above each of them that is extended or overridden somewhere in the workspace. Click it to see the list, or to jump straight there if there is only one.</p>
    <p>In the other direction, a lens such as <strong>↑ Shape.area</strong> is shown above members that override something. Click it to go to the overridden member, also when it is in a dependency or the JDK. If that library is still being indexed, Basamake asks you to try again shortly. Overrides of <code>toString</code>, <code>equals</code> and other members that every class has don't get this lens.</p>
+   <p><img src="https://sake92.github.io/basamake/images/implementations.png" alt="Lenses above a trait, its members and its subclasses"></p>
    <p>Both need SemanticDB, so they appear after the first successful compile and are updated by each following one. Anonymous classes (<code>new Shape { ... }</code>) are not included.</p>
    <h2 id="outline-and-symbol-search">Outline and symbol search<a href="#outline-and-symbol-search" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>The <strong>outline</strong> lists the classes, methods and other members of a Scala, Java or <code>.sbt</code> file. VS Code shows it in the Outline panel, in the breadcrumbs above the editor, and with <code>Ctrl+Shift+O</code> (<code>Cmd+Shift+O</code> on macOS). It follows unsaved edits; while the code has a syntax error, the last good outline stays.</p>
@@ -91,6 +92,9 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
     <li><strong>Parameter hints</strong> show the parameters of the method you are calling, with the current one highlighted. They appear when you type <code>(</code>, <code>[</code> or <code>,</code>.</li>
     <li><strong>Quick fixes</strong> implement the missing members of a class, once your build has reported the error, and insert the inferred type of the <code>val</code>, <code>var</code> or <code>def</code> at the cursor.</li>
    </ul>
+   <p><img src="https://sake92.github.io/basamake/images/hover.png" alt="Hover with the signature and documentation of a method"></p>
+   <p><img src="https://sake92.github.io/basamake/images/completion.png" alt="Completion of a List's members"></p>
+   <p><img src="https://sake92.github.io/basamake/images/quick-fix.png" alt="Quick fix that implements missing members"></p>
    <p>The presentation compiler is separate from the workspace index. If it is unavailable, navigation and references still use the index as usual.</p>
    <h3 id="availability">Availability<a href="#availability" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h3>
    <p>Hover, completion, parameter hints and quick fixes need a working BSP target and a presentation-compiler artifact for its exact Scala version. Scala 2 uses the version-matched <code>mtags</code> compiler; Scala 3 uses the presentation compiler published with that Scala version. They can be unavailable for an old, unpublished, or otherwise unsupported compiler version, or while its artifact cannot be downloaded. In those cases Basamake returns no compiler result rather than substituting a newer compiler, which could typecheck the target incorrectly.</p>

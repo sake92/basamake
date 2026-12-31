@@ -57,6 +57,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
    </div>
    <h1 id="run-tests-from-the-editor">Run tests from the editor<a href="#run-tests-from-the-editor" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h1>
    <p>In VS Code, Basamake shows <strong>▶ Test</strong> above every test suite. Click it to save your files, compile if needed, and run the whole suite in a terminal. If nothing has changed since the last test run of the module, <a href="https://sake92.github.io/basamake/how-tos/run-an-app.html#when-it-compiles">it starts right away</a>.</p>
+   <p><img src="https://sake92.github.io/basamake/images/test.png" alt="Test buttons above a suite and its tests, with the results in the terminal"></p>
    <p>These test frameworks are supported: munit, ScalaTest, utest, ZIO Test, weaver, specs2, ScalaCheck and JUnit.</p>
    <p>JUnit needs the adapter that build tools use on the test classpath: <code>junit-interface</code> for JUnit 4, or <code>com.github.sbt.junit:jupiter-interface</code> for JUnit 5 and newer.</p>
    <p>For munit, JUnit and ScalaTest suites with <code>test("...")</code>, every test has its own <strong>▶ Test</strong> button too. It is missing for tests whose name is computed, such as <code>test(s"case $i")</code>, and for tests inherited from another class or in a nested one.</p>
