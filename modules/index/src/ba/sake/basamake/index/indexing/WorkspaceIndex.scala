@@ -536,7 +536,7 @@ class WorkspaceIndex(workspacePath: os.Path, symbolTable: SymbolTable, depsTable
       // BEFORE the read so a later event cannot mistake that replacement for
       // the bytes we just indexed.
       val stamp = diskStampOf(semPath)
-      val docs = scala.meta.internal.semanticdb.TextDocuments.parseFrom(os.read.bytes(semPath))
+      val docs = SemanticdbIndexing.readDocuments(semPath)
       var paired = false
       for (doc <- docs.documents.toVector if doc.uri.nonEmpty) {
         SemanticdbIndexing.resolveSourcePath(semPath, doc.uri, sourceRoot, workspacePath) match {

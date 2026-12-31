@@ -14,6 +14,31 @@ object SemanticdbIndexing extends StrictLogging {
     * number of definition occurrences indexed (for startup phase diagnostics). */
   final case class SemanticdbIndexResult(pairs: Map[os.Path, os.Path], definitionsIndexed: Int)
 
+  def readDocuments(semPath: os.Path): TextDocuments = {
+    val docs = TextDocuments.parseFrom(os.read.bytes(semPath))
+    TextDocuments(docs.documents.map(doc => if (doc.language.isJava) withEmptyPackage(doc) else doc))
+  }
+
+  /** The Java compiler plugin leaves out the empty package: `Foo#` instead of `_empty_/Foo#`, which
+    * the Scala compiler and our source parsers use. */
+  private def withEmptyPackage(doc: TextDocument): TextDocument = {
+    def full(symbol: String): String =
+      if (symbol.isEmpty || isFullSymbol(symbol)) symbol else SymbolUtils.packageOwner(Nil) + symbol
+    doc.copy(
+      occurrences = doc.occurrences.map(o => o.copy(symbol = full(o.symbol))),
+      symbols = doc.symbols.map { info =>
+        val signature = info.signature match {
+          case c: ClassSignature => c.copy(parents = c.parents.map {
+            case parent: TypeRef => parent.copy(symbol = full(parent.symbol))
+            case other => other
+          })
+          case other => other
+        }
+        info.copy(symbol = full(info.symbol), overriddenSymbols = info.overriddenSymbols.map(full), signature = signature)
+      }
+    )
+  }
+
   /** Index `.semanticdb` files from a single BSP target's output directory.
     *
     * Walks `semanticdbDir`, reads each file's `TextDocument.uri`, and resolves it
@@ -84,7 +109,7 @@ object SemanticdbIndexing extends StrictLogging {
     val candidate = semanticdbDir / "META-INF" / "semanticdb" / os.RelPath(rel.toString + ".semanticdb")
     if !os.isFile(candidate) then return None
     try {
-      val docs = TextDocuments.parseFrom(os.read.bytes(candidate))
+      val docs = readDocuments(candidate)
       val uriOpt = docs.documents.headOption.map(_.uri).filter(_.nonEmpty)
       uriOpt match {
         case Some(uri) if resolveSourcePath(candidate, uri, sourceRoot, workspaceRoot).contains(sourcePath) =>
@@ -152,7 +177,7 @@ object SemanticdbIndexing extends StrictLogging {
   /** Read the first TextDocument's `uri` from a `.semanticdb` file. None if unreadable or empty. */
   private def readUri(semPath: os.Path): Option[String] = {
     try {
-      val docs = TextDocuments.parseFrom(os.read.bytes(semPath))
+      val docs = readDocuments(semPath)
       docs.documents.headOption.map(_.uri).filter(_.nonEmpty)
     } catch {
       case e: Exception => logger.warn(s"Failed to read uri from $semPath: ${e.getMessage}"); None
@@ -193,7 +218,7 @@ object SemanticdbIndexing extends StrictLogging {
     * their name is still at the recorded position.
     */
   def parseDefinitions(semPath: os.Path, sourcePath: os.Path): Vector[SymbolDefinition] = {
-    val docs = TextDocuments.parseFrom(os.read.bytes(semPath)).documents.toVector
+    val docs = readDocuments(semPath).documents.toVector
     val compiled = docs.flatMap { doc =>
       doc.occurrences
         .filter(_.role == scala.meta.internal.semanticdb.SymbolOccurrence.Role.DEFINITION)
@@ -264,7 +289,7 @@ object SemanticdbIndexing extends StrictLogging {
   /** Parse direct workspace inheritance edges from compiler-resolved SemanticDB
     * metadata: member overrides and class/trait parent types. */
   def parseInheritanceEdges(semPath: os.Path): Map[String, Set[String]] = {
-    val docs = TextDocuments.parseFrom(os.read.bytes(semPath))
+    val docs = readDocuments(semPath)
     docs.documents.iterator
       .flatMap(_.symbols.iterator)
       .filter(_.symbol.nonEmpty)
@@ -299,8 +324,7 @@ object SemanticdbIndexing extends StrictLogging {
     * no name to check). The caller fills the gaps from source.
     */
   def parseOccurrences(semPath: os.Path, sourcePath: os.Path): ResolvedFile = {
-    val bytes = os.read.bytes(semPath)
-    val docs = TextDocuments.parseFrom(bytes).documents
+    val docs = readDocuments(semPath).documents
     if (docs.isEmpty) return ResolvedFile(Vector.empty, Vector.empty)
     val doc = docs.head
     val (references, definitions) = doc.occurrences.toVector

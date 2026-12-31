@@ -578,6 +578,38 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
+  test("navigation of a Java class without a package") {
+    val root = BspProjectFixture.prepare("simple", "lsp-e2e-java-default-package")
+    os.write(root / "Dzava.java",
+      """|public class Dzava {
+         |    public void dzava() {
+         |        int a = 2;
+         |        int sum = a + a;
+         |        hmm();
+         |    }
+         |    void hmm() {}
+         |}
+         |""".stripMargin)
+    os.write(root / "UseDzava.scala", "class UseDzava extends Dzava {\n  new Dzava().dzava()\n  override def dzava(): Unit = ()\n}\n")
+    val client = LspTestClient.start(root)
+    def definition(relPath: String, line: Int, char: Int): List[(String, Int)] =
+      client.goToDefinition(relPath, line, char).map(l => (os.Path(java.net.URI.create(l.getUri)).last, l.getRange.getStart.getLine)).toList
+    try {
+      client.initialize(implementationLenses = true)
+      client.open("Dzava.java")
+      client.open("UseDzava.scala")
+      // the lenses come from compiler output, so it is indexed now
+      client.awaitUntil(60, pollMs = 200)(client.codeLenses("Dzava.java"))(_.size == 2)
+      assertEquals(definition("Dzava.java", 3, 18), List(("Dzava.java", 2)), "local variable")
+      assertEquals(definition("Dzava.java", 4, 9), List(("Dzava.java", 6)), "method")
+      assertEquals(definition("UseDzava.scala", 1, 7), List(("Dzava.java", 0)), "class from Scala")
+      assertEquals(definition("UseDzava.scala", 1, 15), List(("Dzava.java", 1)), "method from Scala")
+    } finally {
+      client.close()
+      BspProjectFixture.remove(root)
+    }
+  }
+
   test("run lens: after a restart, an unchanged app runs without the build server, an edited one is compiled") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-run-instant")
     def session(body: LspTestClient => Unit): Unit = {
