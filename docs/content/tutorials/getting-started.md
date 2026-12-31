@@ -34,9 +34,40 @@ Open the project directory in VS Code. If VS Code asks which language server to
 use for Scala files, select **Basamake**.
 
 Open a `.scala` file and choose **Compile on change** in the import prompt.
-Basamake starts the Scala CLI build server. Use **Go to Definition** on a local
-or library symbol to open its definition.
+Basamake starts the Scala CLI build server and compiles the project.
 
-You can now use go to definition, find references, hover, completion, and build
-diagnostics. For another build tool, follow
-[Install Basamake and configure BSP](/how-tos/install-and-configure-bsp.html).
+## Look around
+
+- `Ctrl+click` (`Cmd+click` on macOS) a local or library name to open its definition.
+- `Ctrl+click` a definition to see where it is used.
+- Hover over a name to see its type.
+- Make a mistake and save the file. The compile error shows up in the editor.
+
+## Run something
+
+Add a file `Hello.scala`:
+
+```scala
+@main def hello() = println("Hello from Basamake!")
+```
+
+Once it is saved and compiled, click **▶ Run** above it. The app starts in a terminal.
+
+Tests work the same way. Add `Hello.test.scala`, then click **▶ Test** above the suite or
+above the test:
+
+```scala
+//> using test.dep org.scalameta::munit::1.0.4
+
+class HelloTest extends munit.FunSuite {
+  test("addition") {
+    assertEquals(1 + 1, 2)
+  }
+}
+```
+
+## Next steps
+
+- [Format code](/how-tos/format-code.html) with scalafmt
+- [Connect another build tool](/how-tos/install-and-configure-bsp.html)
+- See [all features](/index.html#features) and [how it works](/explanation/how-it-works.html)

@@ -1,25 +1,47 @@
+# Basamake
 
-# basamake
+A minimalistic Scala language server: fast navigation, build diagnostics, and the everyday
+editing help you need, without a full IDE backend.
 
-Minimalistic Scala LSP for fast navigation, compiler-backed editing help, and build diagnostics.
+📖 **[Documentation](https://sake92.github.io/basamake)** ·
+🚀 **[Getting started](https://sake92.github.io/basamake/tutorials/getting-started.html)** ·
+🧩 **[VS Code extension](https://github.com/sake92/basamake-vscode)**
 
-Focused on the essentials: navigate, understand, edit, and compile Scala code without a
-full IDE backend.
+## Features
 
-Use the [Basamake VSCode extension](https://github.com/sake92/basamake-vscode) to get started.
+**Navigate** Scala and Java code
+- go to definition, also into dependencies and the JDK
+- find references, go to implementations, and jump to the overridden member
+- file outline, workspace symbol search, and highlighted usages
 
-Documentation: https://sake92.github.io/basamake
+**Write** Scala code
+- hover with types and documentation, and code completion, from the compiler your build uses
+- formatting with scalafmt, using your project's version and rules
 
-Features:
-- multiple BSP servers in one workspace, lazily started
-- reports BSP diagnostics
-- go to definition and find references for Scala and Java
-- file outline and workspace symbol search
-- cached dependency and JDK source indexes for navigation
-- hover: inferred types, signatures, and available Scaladoc/Javadoc
-- Scala code completion, powered by the BSP target's presentation compiler
+**Build and run**
+- compile errors and warnings from your build tool
+- ▶ Run for main classes
+- ▶ Test for munit, ScalaTest, utest, ZIO Test, weaver, specs2, ScalaCheck and JUnit 4
 
-Hover and completion use the Scala version, classpath, and compiler options reported by the
-owning BSP target. They require a compatible presentation compiler for that exact Scala
-version; navigation and references remain available through the workspace index when one is
-not available.
+It works with every build tool that speaks [BSP](https://build-server-protocol.github.io/), such as
+sbt, Mill, Scala CLI and [deder](https://github.com/sake92/deder), even several in one workspace.
+Build servers start only when they are needed, and indexes of dependencies are kept between sessions.
+
+There is no rename refactoring or debugging.
+
+## Quick start
+
+You need VS Code and JDK 21 or newer.
+
+1. Download the VSIX from the [extension's releases](https://github.com/sake92/basamake-vscode/releases/latest)
+   and install it with **Extensions → ... → Install from VSIX**. It downloads the server for you.
+2. Open your project and a Scala file. For sbt, Mill and deder, Basamake offers to set up BSP.
+   For Scala CLI, run `scala setup-ide .` first.
+3. Choose whether Basamake compiles on change, or leaves that to you and your build tool.
+
+The [getting started tutorial](https://sake92.github.io/basamake/tutorials/getting-started.html)
+goes through this step by step.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup.

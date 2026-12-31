@@ -94,4 +94,4 @@ newer compiler, which could typecheck the target incorrectly.
 
 ## Not supported (yet)
 
-- rename
+- rename refactoring

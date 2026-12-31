@@ -8,17 +8,9 @@ pagination:
 # Basamake
 
 **Basamake** is a minimalistic Scala language server for everyday work.
-It connects your editor to one or more [BSP](https://build-server-protocol.github.io/) build servers
-and gives you the essentials:
-
-- **Go to definition** and **find references** for Scala and Java code
-- **Build diagnostics** (errors, warnings) reported by your build tool
-- **Multiple build tools per workspace** (sbt, Mill, scala-cli, deder, ...) — all discovered and routed automatically
-- **Cached indexes** for dependency jars and JDK sources — fast startup and snappy navigation
-- **Hover and completion** for Scala files, using the build target's presentation compiler
-
-No rename refactoring. Just the tools needed to
-navigate, understand, and edit Scala code — fast and stable.
+It connects your editor to your build tool through
+[BSP](https://build-server-protocol.github.io/), and helps you navigate, understand, edit and
+run Scala and Java code. No rename refactoring or debugging, just the essentials, fast and stable.
 
 > **New here?** Start with the [Getting started tutorial](/tutorials/getting-started.html),
 > then read [How it works](/explanation/how-it-works.html).
@@ -33,18 +25,23 @@ navigate, understand, and edit Scala code — fast and stable.
 
 ## Features
 
-- go to definition, including into dependency jars and JDK sources
-- find references, and highlight the usages of the name under the cursor
-- go to implementations, with their number shown above traits, classes and members in VS Code
-- go to the overridden member from a method that overrides it, in VS Code
-- file outline, and search of classes and members across the workspace
-- type and documentation on hover for Scala files
-- code completion for Scala files
-- formatting with scalafmt
-- build diagnostics from BSP servers
-- run Scala and Java main classes, and test suites, from VS Code
-- multiple BSP servers per workspace, lazily started
-- indexing progress reported to the editor while the workspace index is built
+| | In VS Code | Works for |
+|---|---|---|
+| [Go to definition](/explanation/navigation-and-indexing.html), also into dependencies and the JDK | `Ctrl+click` or `F12` | Scala, Java, `.sbt` |
+| [Find references](/explanation/navigation-and-indexing.html) | `Shift+F12`, or `Ctrl+click` on a definition | Scala, Java, `.sbt` |
+| [Go to implementations](/explanation/navigation-and-indexing.html#implementations) | **3 implementations** above a type or member | Scala, Java |
+| [Go to the overridden member](/explanation/navigation-and-indexing.html#implementations) | **↑ Shape.area** above a member | Scala, Java |
+| [File outline](/explanation/navigation-and-indexing.html#outline-and-symbol-search) | `Ctrl+Shift+O` | Scala, Java, `.sbt` |
+| [Search classes and members](/explanation/navigation-and-indexing.html#outline-and-symbol-search) | `Ctrl+T` | Scala, Java, `.sbt` |
+| Highlight usages | put the cursor on a name | Scala, Java, `.sbt` |
+| [Types and documentation](/explanation/navigation-and-indexing.html#hover-and-completion) | hover over a name | Scala |
+| [Code completion](/explanation/navigation-and-indexing.html#hover-and-completion) | type, or `Ctrl+Space` | Scala |
+| [Format with scalafmt](/how-tos/format-code.html) | **Format Document**, or on save | Scala, `.sbt` |
+| [Run an app](/how-tos/run-an-app.html) | **▶ Run** above a main class | Scala, Java |
+| [Run tests](/how-tos/run-tests.html) | **▶ Test** above a suite or a test | Scala, Java |
+| Compile errors and warnings | Problems panel | whatever your build compiles |
+
+On macOS, use `Cmd` instead of `Ctrl`, except for `Ctrl+Space`.
 
 ## Site map
 

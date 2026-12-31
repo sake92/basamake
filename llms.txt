@@ -5,6 +5,7 @@ Minimalistic Scala LSP server ("just the bare minimum to get work done, no fancy
 ## Goals
 
 - Go to definition and find references for Scala and Java sources in a workspace
+- Everyday editing help: hover, completion, formatting, running apps and tests
 - Consume BSP build servers: discover `.bsp/*.json`, lazily start connections, report build diagnostics
 - Work from SemanticDB files when the build tool produces them, fall back to source parsing otherwise
 - Cross-target navigation: from source, into dependency jars and the JDK sources
@@ -17,5 +18,5 @@ Minimalistic Scala LSP server ("just the bare minimum to get work done, no fancy
 
 ## Scope
 
-- In: formatting with scalafmt, navigation (definition/references/documentSymbol), BSP diagnostics, multiple BSP servers per workspace, SemanticDB + source-parsing index, dependency/JDK symbol cache
-- Out (explicitly non-goals): code completion, hover, rename, workspace symbols
+- In: navigation (definition, references, implementations, overridden members, outline, workspace symbols, highlights), Scala hover and completion through the target's presentation compiler, formatting with scalafmt, running main classes and tests, BSP diagnostics, multiple BSP servers per workspace, SemanticDB + source-parsing index, dependency/JDK symbol cache
+- Out: rename refactoring, debugging

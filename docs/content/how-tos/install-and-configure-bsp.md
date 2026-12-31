@@ -14,8 +14,11 @@ Download the latest VSIX from the
 [Basamake VS Code releases page](https://github.com/sake92/basamake-vscode/releases),
 then choose **Extensions → ... → Install from VSIX** in VS Code.
 
-The [snapshot release](https://github.com/sake92/basamake-vscode/releases#release-main)
-contains the latest changes.
+The extension downloads the Basamake server for you. It needs JDK 21 or newer.
+
+To try the latest changes, install the extension's
+[nightly release](https://github.com/sake92/basamake-vscode/releases/tag/nightly) and set
+`basamake.serverVersion` to `latest-snapshot`.
 
 If Metals is installed, select **Basamake** when VS Code asks which language
 server to use for `.scala` and `.sbt` files.
