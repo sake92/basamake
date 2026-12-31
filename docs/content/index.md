@@ -16,6 +16,8 @@ test your Scala and Java code.
 > then read [How it works](/explanation/how-it-works.html).
 > Already set up? See the [Configuration reference](/reference/configuration.html).
 
+<video src="/images/demo.mp4" poster="/images/demo-poster.png" controls muted loop playsinline preload="metadata" aria-label="A tour of Basamake in VS Code: hover, go to definition, a quick fix, code completion, running an app and its tests"></video>
+
 ## Why Basamake?
 
 - **Snappy** — BSP servers start lazily (nothing spawns at editor startup), dependency indexes are cached on disk and reused across sessions

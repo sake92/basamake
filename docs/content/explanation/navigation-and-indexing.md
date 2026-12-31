@@ -45,6 +45,8 @@ dependency or the JDK. If that library is still being indexed, Basamake asks you
 again shortly. Overrides of `toString`, `equals` and other members that every class has
 don't get this lens.
 
+![Lenses above a trait, its members and its subclasses](/images/implementations.png)
+
 Both need SemanticDB, so they appear after the first successful compile and are
 updated by each following one. Anonymous classes (`new Shape { ... }`) are not included.
 
@@ -83,6 +85,12 @@ options, and your current unsaved editor buffer.
   highlighted. They appear when you type `(`, `[` or `,`.
 - **Quick fixes** implement the missing members of a class, once your build has reported
   the error, and insert the inferred type of the `val`, `var` or `def` at the cursor.
+
+![Hover with the signature and documentation of a method](/images/hover.png)
+
+![Completion of a List's members](/images/completion.png)
+
+![Quick fix that implements missing members](/images/quick-fix.png)
 
 The presentation compiler is separate from the workspace index. If it is unavailable,
 navigation and references still use the index as usual.
