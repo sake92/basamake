@@ -1,0 +1,5 @@
+# a Mill test module has one test framework, so weaver has its own
+extends: [build.ScalaTests, mill.scalalib.TestModule.Weaver]
+
+mvnDeps:
+- org.typelevel::weaver-cats:0.13.2

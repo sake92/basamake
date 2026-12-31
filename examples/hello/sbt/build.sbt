@@ -1,5 +1,3 @@
-
-
 ThisBuild / semanticdbEnabled := true
 ThisBuild / scalacOptions += "-Ybest-effort" // generate semanticdb even on compile errors (Scala ≥3.5)
 
@@ -13,5 +11,11 @@ lazy val root = project
     scalaVersion := scala3Version,
     scalacOptions += "-Ybest-effort",
     libraryDependencies += "com.lihaoyi" %% "upickle" % "4.0.0",
-    libraryDependencies += "org.scalameta" %% "munit" % "1.3.2" % Test
+    // several test frameworks in one module
+    libraryDependencies ++= Seq(
+      "org.scalameta" %% "munit" % "1.3.7" % Test,
+      "org.scalatest" %% "scalatest" % "3.2.20" % Test,
+      "org.typelevel" %% "weaver-cats" % "0.13.2" % Test,
+      "dev.zio" %% "zio-test-sbt" % "2.2.0" % Test
+    )
   )

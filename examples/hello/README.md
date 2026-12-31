@@ -1,15 +1,22 @@
+# Playground
+
+Projects for trying Basamake by hand, one per build tool. Open this folder in VS Code
+with the local server and extension:
 
 ```shell
-# in this dir
-deder bsp install
+# in the root of the repository
+./scripts/try-local.sh
+```
 
-cd scalaide
-scala setup-ide .
+Open a file of each project and accept the import that Basamake offers.
 
-cd sbt
-sbt bspConfig
+| Project | Test frameworks | Programs with arguments |
+|---|---|---|
+| `hello-deder` | munit, ScalaTest, utest | `Greeter` (mainargs, subcommands) |
+| `sbt` | munit, ScalaTest, weaver, ZIO Test | `repeat` (`@main` with typed parameters) |
+| `mill` | utest, weaver | `Calculator` (by hand) |
+| `scalacli` | munit, ScalaTest | `Files` (scopt), `greet.sc` (a script) |
 
-cd ..
-# int this dir
-code --disable-extension scalameta.metals --extensionDevelopmentPath="../../../basamake-vscode" .
- 
+Each program lists arguments to try in its comment. Click **Run with args...** above it.
+
+munit tests, and ScalaTest ones written as `test("...")`, also have a **▶ Test** button each.
