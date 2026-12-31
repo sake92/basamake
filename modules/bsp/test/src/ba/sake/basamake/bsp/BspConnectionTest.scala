@@ -957,6 +957,73 @@ class BspConnectionTest extends FunSuite {
     conn.poke()
     assertEquals(spawnCount.get(), 2, "the healthy second process must be kept")
   }
+
+  /** Requests a compile three times. Returns how often `inverseSources` was asked, with `answer`
+    * for the n-th time, and which modules were compiled. */
+  private def inverseSourcesRequests(supported: java.lang.Boolean)(
+      answer: Int => CompletableFuture[InverseSourcesResult]
+  ): (Int, Set[String]) = {
+    val asked = new AtomicInteger(0)
+    val compiled = java.util.concurrent.ConcurrentHashMap.newKeySet[String]()
+    val server = new MockBuildServer {
+      override def buildTargetInverseSources(p: InverseSourcesParams) = answer(asked.incrementAndGet())
+      override def buildTargetCompile(p: CompileParams) = {
+        p.getTargets.asScala.foreach(t => compiled.add(t.getUri))
+        super.buildTargetCompile(p)
+      }
+    }
+    val source = new SourceItem("file:///ws/src/", SourceItemKind.DIRECTORY, false)
+    val sources = new SourcesResult(java.util.List.of(
+      new SourcesItem(new BuildTargetIdentifier("by-folder"), java.util.List.of(source))))
+    val capabilities = new BuildServerCapabilities()
+    capabilities.setInverseSourcesProvider(supported)
+    val conn = new BspConnection(
+      spec = fakeSpec,
+      spawnFn = () => HandshakeResult(
+        new FakeProcess {
+          override def isAlive = true
+          override def onExit() = new CompletableFuture[java.lang.Process]()
+        },
+        server, sources, new DependencySourcesResult(java.util.Collections.emptyList()), emptyScalacOptions,
+        capabilities = capabilities),
+      killTreeFn = _ => (),
+      events = noopSink,
+      debounceMs = 10
+    )
+    try {
+      (1 to 3).foreach(_ => conn.requestCompile("file:///ws/src/A.scala"))
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+      while (compiled.isEmpty && System.nanoTime() < deadline) Thread.sleep(10)
+      Thread.sleep(100) // the last compile is debounced
+      (asked.get(), compiled.asScala.toSet)
+    } finally conn.shutdown()
+  }
+
+  test("inverseSources is asked again after a timeout") {
+    val found = new InverseSourcesResult(java.util.List.of(new BuildTargetIdentifier("by-server")))
+    val (asked, compiled) = inverseSourcesRequests(supported = true) { n =>
+      if (n == 1) new CompletableFuture[InverseSourcesResult]() // never answers
+      else CompletableFuture.completedFuture(found)
+    }
+    assertEquals(asked, 3)
+    assertEquals(compiled, Set("by-folder", "by-server"))
+  }
+
+  test("inverseSources is not asked again after MethodNotFound") {
+    val (asked, compiled) = inverseSourcesRequests(supported = true) { _ =>
+      CompletableFuture.failedFuture(new org.eclipse.lsp4j.jsonrpc.ResponseErrorException(
+        new org.eclipse.lsp4j.jsonrpc.messages.ResponseError(
+          org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode.MethodNotFound, "Unknown method", null)))
+    }
+    assertEquals(asked, 1)
+    assertEquals(compiled, Set("by-folder"))
+  }
+
+  test("inverseSources is not asked when the build server does not advertise it") {
+    val (asked, compiled) = inverseSourcesRequests(supported = null)(_ => new CompletableFuture[InverseSourcesResult]())
+    assertEquals(asked, 0)
+    assertEquals(compiled, Set("by-folder"))
+  }
 }
 
 /** Minimal FakeProcess — only the methods BspConnection touches. */

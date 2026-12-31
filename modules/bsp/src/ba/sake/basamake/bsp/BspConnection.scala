@@ -894,8 +894,11 @@ class BspConnection (
     else Nil
   }
 
+  /** Empty when the build server does not say that it supports the request: some servers
+    * never answer unsupported requests, so each one would wait for the timeout. */
   private def tryInverseSources(uri: String): List[BuildTargetIdentifier] = {
-    if (buildServer.isEmpty || inverseSourcesUnsupported) return Nil
+    val supported = java.lang.Boolean.TRUE == capabilities.getInverseSourcesProvider
+    if (buildServer.isEmpty || inverseSourcesUnsupported || !supported) return Nil
     try {
       val result = buildServer.get.buildTargetInverseSources(
         new InverseSourcesParams(new TextDocumentIdentifier(uri))
@@ -903,25 +906,14 @@ class BspConnection (
       result.getTargets.asScala.toList
     } catch {
       case e: Exception =>
-        if (org.eclipse.lsp4j.jsonrpc.JsonRpcException.indicatesStreamClosed(e)) {
-          // process died — NOT a method-support issue, don't cache
+        // any other failure, like the timeout of a busy server, can be temporary
+        if (BspConnection.isMethodNotFound(e)) {
+          inverseSourcesUnsupported = true
+          logger.debug(s"buildTargetInverseSources not supported by ${spec.content.name}, will skip")
+        } else if (BspConnection.isStreamClosed(e)) {
           logger.debug(s"buildTargetInverseSources stream closed for $uri — process likely died")
         } else {
-          val isMethodNotFound = e match {
-            case ree: org.eclipse.lsp4j.jsonrpc.ResponseErrorException =>
-              ree.getResponseError.getCode ==
-                org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode.MethodNotFound.getValue
-            case _ => false
-          }
-          if (isMethodNotFound) {
-            logger.debug(s"buildTargetInverseSources not supported by ${spec.content.name} — MethodNotFound")
-          } else {
-            logger.warn(s"buildTargetInverseSources failed for $uri: ${e.getMessage}")
-          }
-          if (!inverseSourcesUnsupported) {
-            inverseSourcesUnsupported = true
-            logger.info(s"inverseSources unsupported by ${spec.content.name} (${e.getMessage}) — caching, will skip")
-          }
+          logger.debug(s"buildTargetInverseSources failed for $uri, matching by source folders: $e")
         }
         Nil
     }
@@ -962,12 +954,19 @@ object BspConnection {
 
   /** True when the exception (possibly ExecutionException-wrapped from future.get)
     * indicates the BSP stream is closed — i.e. a real error, not a busy server. */
-  private def isStreamClosed(e: Throwable): Boolean = {
-    val unwrapped = e match {
-      case ee: java.util.concurrent.ExecutionException if ee.getCause != null => ee.getCause
-      case other => other
-    }
-    org.eclipse.lsp4j.jsonrpc.JsonRpcException.indicatesStreamClosed(unwrapped)
+  private def isStreamClosed(e: Throwable): Boolean =
+    org.eclipse.lsp4j.jsonrpc.JsonRpcException.indicatesStreamClosed(unwrap(e))
+
+  private def isMethodNotFound(e: Throwable): Boolean = unwrap(e) match {
+    case ree: org.eclipse.lsp4j.jsonrpc.ResponseErrorException =>
+      ree.getResponseError.getCode == org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode.MethodNotFound.getValue
+    case _ => false
+  }
+
+  /** The failure itself, which `future.get` wraps. */
+  private def unwrap(e: Throwable): Throwable = e match {
+    case ee: java.util.concurrent.ExecutionException if ee.getCause != null => ee.getCause
+    case other => other
   }
 
   /** Per-target source root for SemanticDB URI resolution.
