@@ -66,8 +66,10 @@ object BspHandshake extends StrictLogging {
       java.util.concurrent.CompletableFuture.anyOf(response, exited)
         .get(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
       if (response.isDone) response.get()
-      else throw new BuildServerExitedException(process.exitValue(), stderrTail(stderrLog, stderrStart), stderrLog)
+      else throw exitedException()
     }
+    def exitedException() =
+      new BuildServerExitedException(process.exitValue(), stderrTail(stderrLog, stderrStart), stderrLog)
 
     // Brief pause: give the BSP process time to start its internal server
     // (e.g. deder-bsp starts a background Deder server, needs a moment).
@@ -163,7 +165,16 @@ object BspHandshake extends StrictLogging {
 
       HandshakeResult(process, remoteProxy, sourcesResult, dependencySourcesResult, scalacOptionsResult, javacOptionsResult, targetsResult, capabilities)
     } catch {
-      case e: Exception =>
+      case failure: Exception =>
+        // a request to a process that is already gone fails with "Stream closed", which says nothing
+        val e = failure match {
+          case _: BuildServerExitedException => failure
+          case _ if isIOFailure(failure) && process.waitFor(1, java.util.concurrent.TimeUnit.SECONDS) =>
+            val exited = exitedException()
+            exited.addSuppressed(failure)
+            exited
+          case _ => failure
+        }
         val signaled = ProcessUtils.terminateProcessTree(process)
         logger.warn(s"Handshake failed, killed process ${process.pid()} (signaled $signaled nodes)", e)
         val bspFileRel = try bspFile.path.relativeTo(bspFile.workspaceRoot).toString
@@ -172,17 +183,23 @@ object BspHandshake extends StrictLogging {
     }
   }
 
-  /** The last lines a build server wrote to its stderr log since `start` (bytes). */
+  private def isIOFailure(e: Throwable): Boolean =
+    Iterator.iterate(e)(_.getCause).takeWhile(_ != null).take(20).exists(_.isInstanceOf[java.io.IOException])
+
+  /** The last lines a build server wrote to its stderr log since `start` (bytes). Without
+    * stack frames, which would push out the exception they belong to. */
   private def stderrTail(log: os.Path, start: Long): String = {
     try {
       val size = os.size(log)
-      val from = math.max(start, size - 8192)
+      val from = math.max(start, size - 64 * 1024)
       os.read(log, offset = from, count = (size - from).toInt)
-        .linesIterator.filterNot(_.isBlank).toList.takeRight(5).mkString("\n")
+        .linesIterator.filterNot(l => l.isBlank || StackFrame.matches(l)).toList.takeRight(5).mkString("\n")
     } catch {
       case _: Exception => ""
     }
   }
+
+  private val StackFrame = """\s+(at .+\(.*\)|\.\.\. \d+ (more|common frames omitted))\s*""".r
 
   /** Human-readable handshake failure. Timeouts get a descriptive message pointing
     * at the build server's stderr log and the config override — a bare

@@ -130,7 +130,7 @@ class LspIntegrationTest extends FunSuite {
       )
       waits.foreach { wait =>
         val error = intercept[AssertionError](wait())
-        assert(error.getMessage.contains("Failed to connect to scala-cli"), error.getMessage)
+        assert(error.getMessage.contains("exited with code 1"), error.getMessage)
         assert(error.getMessage.contains("the reason"), error.getMessage)
       }
     } finally {

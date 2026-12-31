@@ -55,6 +55,33 @@ class BspHandshakeTest extends FunSuite {
     assert(thrown.isDefined, "handshake should throw for a process that exits immediately")
   }
 
+  test("process that is gone before the handshake is reported with its exit code and stderr") {
+    val message = failureOf("echo no such cache >&2; exit 3")
+    assert(message.contains("exited with code 3"), message)
+    assert(message.contains("no such cache"), message)
+  }
+
+  test("the exception of a crash is reported, not its stack frames") {
+    val frames = (1 to 10).map(i => s"echo '\tat a.B.c$i(B.scala:$i)' >&2").mkString("; ")
+    val message = failureOf(s"sleep 1; echo 'Exception in thread main: disk full' >&2; $frames; exit 1")
+    assert(message.contains("disk full"), message)
+    assert(!message.contains("B.scala"), message)
+  }
+
+  private def failureOf(script: String): String = {
+    val root = os.temp.dir(prefix = "bsp-handshake-failure-")
+    try {
+      os.makeDir.all(root / ".bsp")
+      val spec = BspConnectionSpec(BspDiscoveryFile("fake", List("sh", "-c", script)),
+        root / ".bsp" / "fake.json", handshakeTimeoutSec = 30, workspaceRoot = root)
+      intercept[RuntimeException] {
+        BspHandshake.execute(spec, new BspEvents {
+          def onDiagnostics(p: ch.epfl.scala.bsp4j.PublishDiagnosticsParams, connId: BspConnectionId): Unit = ()
+        }, BspConnectionId("test"))
+      }.getMessage
+    } finally os.remove.all(root)
+  }
+
   test("process that dies during handshake fails right away with its exit code and stderr") {
     val root = os.temp.dir(prefix = "bsp-handshake-exit-")
     try {
