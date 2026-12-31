@@ -1,7 +1,7 @@
 # Basamake
 
-A minimalistic Scala language server: fast navigation, build diagnostics, and the everyday
-editing help you need, without a full IDE backend.
+A fast, lightweight Scala language server for everyday work: navigate, write, format, run and
+test your Scala and Java code, with any build tool that speaks BSP.
 
 📖 **[Documentation](https://sake92.github.io/basamake)** ·
 🚀 **[Getting started](https://sake92.github.io/basamake/tutorials/getting-started.html)** ·
@@ -23,11 +23,11 @@ editing help you need, without a full IDE backend.
 - ▶ Run for main classes
 - ▶ Test for munit, ScalaTest, utest, ZIO Test, weaver, specs2, ScalaCheck and JUnit 4
 
-It works with every build tool that speaks [BSP](https://build-server-protocol.github.io/), such as
+It works with [BSP](https://build-server-protocol.github.io/) build tools such as
 sbt, Mill, Scala CLI and [deder](https://github.com/sake92/deder), even several in one workspace.
 Build servers start only when they are needed, and indexes of dependencies are kept between sessions.
 
-There is no rename refactoring or debugging.
+Not supported yet: rename refactoring and debugging.
 
 ## Quick start
 

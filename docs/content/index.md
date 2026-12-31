@@ -1,16 +1,16 @@
 ---
 title: Basamake
-description: Minimalistic Scala language server — fast navigation, compiler-backed editing help, and build diagnostics
+description: Fast, lightweight Scala language server — navigate, write, format, run and test Scala and Java code
 pagination:
   enabled: false
 ---
 
 # Basamake
 
-**Basamake** is a minimalistic Scala language server for everyday work.
+**Basamake** is a fast, lightweight Scala language server for everyday work.
 It connects your editor to your build tool through
-[BSP](https://build-server-protocol.github.io/), and helps you navigate, understand, edit and
-run Scala and Java code. No rename refactoring or debugging, just the essentials, fast and stable.
+[BSP](https://build-server-protocol.github.io/), so you can navigate, write, format, run and
+test your Scala and Java code.
 
 > **New here?** Start with the [Getting started tutorial](/tutorials/getting-started.html),
 > then read [How it works](/explanation/how-it-works.html).
@@ -19,7 +19,7 @@ run Scala and Java code. No rename refactoring or debugging, just the essentials
 ## Why Basamake?
 
 - **Snappy** — BSP servers start lazily (nothing spawns at editor startup), dependency indexes are cached on disk and reused across sessions
-- **Stable** — small surface area and a simple concurrency model, no heavy machinery
+- **Stable** — a small codebase with a simple concurrency model
 - **Robust** — workspaces with several build tools just work; crashed build servers don't leave orphan processes behind
 - See [Why Basamake?](/explanation/why-basamake.html) for the comparison with Metals and IntelliJ
 
@@ -42,6 +42,8 @@ run Scala and Java code. No rename refactoring or debugging, just the essentials
 | Compile errors and warnings | Problems panel | whatever your build compiles |
 
 On macOS, use `Cmd` instead of `Ctrl`, except for `Ctrl+Space`.
+
+Not supported yet: rename refactoring and debugging.
 
 ## Site map
 
