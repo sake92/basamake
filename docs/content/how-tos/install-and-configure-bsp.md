@@ -10,15 +10,18 @@ build tool.
 
 ## Install the VS Code extension
 
-Download the latest VSIX from the
-[Basamake VS Code releases page](https://github.com/sake92/basamake-vscode/releases),
-then choose **Extensions → ... → Install from VSIX** in VS Code.
+Install [Basamake](https://marketplace.visualstudio.com/items?itemName=sake92.basamake-vscode)
+from the VS Code Marketplace: search for **Basamake** in the **Extensions** view, or run:
+
+```shell
+code --install-extension sake92.basamake-vscode
+```
 
 The extension downloads the Basamake server for you. It needs JDK 21 or newer.
 
-To try the latest changes, install the extension's
-[nightly release](https://github.com/sake92/basamake-vscode/releases/tag/nightly) and set
-`basamake.serverVersion` to `latest-snapshot`.
+To try the latest changes, download the VSIX from the extension's
+[nightly release](https://github.com/sake92/basamake-vscode/releases/tag/nightly), choose
+**Extensions → ... → Install from VSIX**, and set `basamake.serverVersion` to `latest-snapshot`.
 
 If Metals is installed, select **Basamake** when VS Code asks which language
 server to use for `.scala` and `.sbt` files.

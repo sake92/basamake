@@ -12,11 +12,10 @@ You need VS Code, JDK 21 or newer, and Scala CLI.
 
 ## Install the extension
 
-Download the latest VSIX from the
-[Basamake VS Code releases page](https://github.com/sake92/basamake-vscode/releases).
+In VS Code, open **Extensions**, search for **Basamake**, and select **Install**.
 
-In VS Code, open **Extensions**, select **...**, choose **Install from VSIX**, and
-select the downloaded file.
+You can also install it from its
+[Marketplace page](https://marketplace.visualstudio.com/items?itemName=sake92.basamake-vscode).
 
 ## Create the BSP configuration
 

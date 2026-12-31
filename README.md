@@ -7,7 +7,7 @@ test your Scala and Java code, with any build tool that speaks BSP.
 
 📖 **[Documentation](https://sake92.github.io/basamake)** ·
 🚀 **[Getting started](https://sake92.github.io/basamake/tutorials/getting-started.html)** ·
-🧩 **[VS Code extension](https://github.com/sake92/basamake-vscode)**
+🧩 **[VS Code extension](https://marketplace.visualstudio.com/items?itemName=sake92.basamake-vscode)**
 
 ![A tour of Basamake in VS Code: hover, go to definition, a quick fix, code completion, running an app and its tests](docs/static/images/demo.gif)
 
@@ -46,8 +46,8 @@ Not supported yet: rename refactoring and debugging.
 
 You need VS Code and JDK 21 or newer.
 
-1. Download the VSIX from the [extension's releases](https://github.com/sake92/basamake-vscode/releases/latest)
-   and install it with **Extensions → ... → Install from VSIX**. It downloads the server for you.
+1. Install [Basamake](https://marketplace.visualstudio.com/items?itemName=sake92.basamake-vscode)
+   from the VS Code Marketplace. It downloads the server for you.
 2. Open your project and a Scala file. For sbt, Mill and deder, Basamake offers to set up BSP.
    For Scala CLI, run `scala setup-ide .` first.
 3. Choose whether Basamake compiles on change, or leaves that to you and your build tool.
