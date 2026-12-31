@@ -51,6 +51,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
           <li><a href="#dependency-and-jdk-sources">Dependency and JDK sources</a></li>
           <li><a href="#hover-and-completion">Hover and completion</a>
            <ul>
+            <li><a href="#generated-sources-macros-and-build-changes">Generated sources, macros and build changes</a></li>
             <li><a href="#availability">Availability</a></li>
            </ul></li>
           <li><a href="#not-supported-yet">Not supported (yet)</a></li>
@@ -96,6 +97,10 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
    <p><img src="https://sake92.github.io/basamake/images/completion.png" alt="Completion of a List's members"></p>
    <p><img src="https://sake92.github.io/basamake/images/quick-fix.png" alt="Quick fix that implements missing members"></p>
    <p>The presentation compiler is separate from the workspace index. If it is unavailable, navigation and references still use the index as usual.</p>
+   <h3 id="generated-sources-macros-and-build-changes">Generated sources, macros and build changes<a href="#generated-sources-macros-and-build-changes" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h3>
+   <p>Hover and completion see the other files of your project as they were last compiled. This includes generated sources and macros: once they are compiled, by Basamake or by your build tool, they are picked up. No reload of the window is needed.</p>
+   <p>A change of the build itself, like a new dependency in <code>build.sbt</code> or a helper in <code>project/</code>, needs a reload of the build. Most build servers do this on their own. sbt has to be asked: with <code>autoCompile</code> Basamake reloads the build when its files change, otherwise it offers to.</p>
+   <p>Completion inside <code>build.sbt</code> and <code>build.mill</code> is not supported.</p>
    <h3 id="availability">Availability<a href="#availability" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h3>
    <p>Hover, completion, parameter hints and quick fixes need a working BSP target and a presentation-compiler artifact for its exact Scala version. Scala 2 uses the version-matched <code>mtags</code> compiler; Scala 3 uses the presentation compiler published with that Scala version. They can be unavailable for an old, unpublished, or otherwise unsupported compiler version, or while its artifact cannot be downloaded. In those cases Basamake returns no compiler result rather than substituting a newer compiler, which could typecheck the target incorrectly.</p>
    <h2 id="not-supported-yet">Not supported (yet)<a href="#not-supported-yet" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
