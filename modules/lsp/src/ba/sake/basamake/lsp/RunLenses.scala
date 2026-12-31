@@ -26,8 +26,9 @@ private[lsp] object RunLenses {
   def lens(uri: String, range: Range, mainClass: String, mains: List[RunnableClass]): CodeLens =
     launchLens("▶ Run", RunCommandId, "mainClass", uri, range, mainClass, mains)
 
-  /** @param classField argument field with the name of the class to launch */
-  def launchLens(title: String, commandId: String, classField: String, uri: String, range: Range, className: String, runnables: List[RunnableClass]): CodeLens = {
+  /** @param classField argument field with the name of the class to launch
+    * @param test sent as `test` */
+  def launchLens(title: String, commandId: String, classField: String, uri: String, range: Range, className: String, runnables: List[RunnableClass], test: Option[String] = None): CodeLens = {
     val targets = new JsonArray()
     runnables.sortBy(_.targetName).foreach { runnable =>
       val target = new JsonObject()
@@ -38,6 +39,7 @@ private[lsp] object RunLenses {
     val argument = new JsonObject()
     argument.addProperty("uri", uri)
     argument.addProperty(classField, className)
+    test.foreach(argument.addProperty("test", _))
     argument.add("targets", targets)
     new CodeLens(range, new Command(title, commandId, java.util.List.of(argument)), null)
   }

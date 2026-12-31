@@ -10,6 +10,7 @@ import org.eclipse.lsp4j.services.*
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 import org.eclipse.lsp4j.jsonrpc.messages.{ResponseError, ResponseErrorCode}
 
+import ba.sake.basamake.index.{TestCase, TestCases}
 import ba.sake.basamake.index.{SymbolDefinition, InMemorySymbolTable, HoverProvider}
 import ba.sake.basamake.index.indexing.{WorkspaceIndex, IndexedSymbolTable, SourceJarIndexer}
 import ba.sake.basamake.bsp.{BspManager, BspWarmStart}
@@ -66,11 +67,15 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   private val openDocumentTexts = new ConcurrentHashMap[os.Path, String]()
   /** Last outline of each open file, shown while it has syntax errors. */
   private val outlines = new ConcurrentHashMap[os.Path, java.util.List[DocumentSymbol]]()
+  /** Same for the tests in them. */
+  private val testCases = new ConcurrentHashMap[os.Path, Vector[TestCase]]()
   /** The client declared (initializationOptions `{"runCommands": true}`) that it
     * implements the `basamake.run` command our code lenses point to. */
   @volatile private var runCommandsEnabled = false
   /** Same for `{"testCommands": true}` and `basamake.test`. */
   @volatile private var testCommandsEnabled = false
+  /** Also `{"singleTests": true}`: `basamake.test` can run one test of a suite. */
+  @volatile private var singleTestsEnabled = false
   /** Lenses that need the main classes or test suites of the build. */
   private def launchLensesEnabled = runCommandsEnabled || testCommandsEnabled
   /** Same for `{"implementationLenses": true}` and `basamake.showImplementations`. */
@@ -122,6 +127,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     capabilities.setWorkspace(wsCaps)
     runCommandsEnabled = RunLenses.isSupportedBy(params)
     testCommandsEnabled = TestLenses.isSupportedBy(params)
+    singleTestsEnabled = TestLenses.isSupportedForSingleTests(params)
     implementationLensesEnabled = ImplementationLenses.isSupportedBy(params)
     parentLensesEnabled = ParentLenses.isSupportedBy(params)
     if (launchLensesEnabled || inheritanceLensesEnabled) capabilities.setCodeLensProvider(new CodeLensOptions(false))
@@ -388,6 +394,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
     val uri = params.getTextDocument.getUri
     openDocumentTexts.remove(path)
     outlines.remove(path)
+    testCases.remove(path)
     logger.debug(s"didClose: $uri")
     Thread.ofVirtual().start(() => {
       workspaceIndex.onDidClose(path)
@@ -515,17 +522,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
   override def documentSymbol(params: DocumentSymbolParams)
       : CompletableFuture[java.util.List[org.eclipse.lsp4j.jsonrpc.messages.Either[SymbolInformation, DocumentSymbol]]] =
     CompletableFuture.supplyAsync(() => {
-      val symbols = for {
-        path <- filePath(params.getTextDocument.getUri)
-        openText = Option(openDocumentTexts.get(path))
-        text <- openText.orElse(readText(path))
-        outline <- Symbols.outline(path.last, text) match {
-          case Some(fresh) =>
-            if (openText.isDefined) outlines.put(path, fresh)
-            Some(fresh)
-          case None => Option(outlines.get(path))
-        }
-      } yield outline
+      val symbols = filePath(params.getTextDocument.getUri).flatMap(parsed(_, outlines)(Symbols.outline))
       symbols.map(_.asScala).getOrElse(Nil)
         .map(s => org.eclipse.lsp4j.jsonrpc.messages.Either.forRight[SymbolInformation, DocumentSymbol](s))
         .toList.asJava
@@ -586,7 +583,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
         val parentLenses = for {
           (definition, parent) <- if (parentLensesEnabled) workspaceIndex.parentMembers(path) else Vector.empty
         } yield ParentLenses.lens(uri, rangeOf(definition), parent)
-        runLenses ++ testLenses ++ implementationLenses ++ parentLenses
+        runLenses ++ testLenses ++ singleTestLenses(uri, path) ++ implementationLenses ++ parentLenses
       }
       lenses.sortBy(l => (l.getRange.getStart.getLine, l.getRange.getStart.getCharacter)).asJava
     }, navigationExecutor)
@@ -597,7 +594,7 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
         case RunLenses.ResolveRunCommand =>
           RunLenses.parseArguments(params).flatMap((uri, target, mainClass) => bspManager.resolveRun(uri, target, mainClass)).map(RunLenses.toJson)
         case TestLenses.ResolveTestCommand =>
-          TestLenses.parseArguments(params).flatMap((uri, target, suite) => bspManager.resolveTest(uri, target, suite)).map(RunLenses.toJson)
+          TestLenses.parseArguments(params).flatMap(bspManager.resolveTest).map(RunLenses.toJson)
         case ParentLenses.ResolveParentCommand =>
           ParentLenses.parseArguments(params).flatMap(resolveParent)
         case other => Left(s"Unknown command: $other")
@@ -614,6 +611,32 @@ class BasamakeLanguageServer(workspacePath: os.Path) extends LanguageClientAware
       .map(definition => toLspLocation(definition, unsavedPositions(definition.path)))
       // a lookup in a dependency that is not indexed yet misses, and starts the indexing
       .toRight(s"No source found for ${ParentLenses.displayName(symbol)}. If its library is still being indexed, try again shortly.")
+
+  /** `parse` of the text in the editor, else on disk. While an open file has syntax
+    * errors (None), its last result from `lastGood`. */
+  private def parsed[T](path: os.Path, lastGood: ConcurrentHashMap[os.Path, T])(parse: (String, String) => Option[T]): Option[T] = {
+    val openText = Option(openDocumentTexts.get(path))
+    openText.orElse(readText(path)).flatMap { text =>
+      val fresh = parse(path.last, text)
+      if (openText.isDefined) fresh.foreach(lastGood.put(path, _))
+      fresh.orElse(Option(lastGood.get(path)))
+    }
+  }
+
+  /** Taken from the editor's text, so unlike for the other lenses positions need no translation. */
+  private def singleTestLenses(uri: String, path: os.Path): List[CodeLens] = {
+    val suites = if (singleTestsEnabled) bspManager.singleTestSuitesFor(uri).groupBy(_.className) else Map.empty
+    if (suites.isEmpty) Nil
+    else for {
+      test <- parsed(path, testCases)(TestCases.of).toList.flatten
+      targets <- suites.get(test.suite)
+    } yield {
+      val range = new Range(
+        new Position(test.range.startLine, test.range.startCharacter),
+        new Position(test.range.endLine, test.range.endCharacter))
+      TestLenses.lens(uri, range, test.suite, targets, Some(test.name))
+    }
+  }
 
   private def readText(path: os.Path): Option[String] =
     try Some(os.read(path))

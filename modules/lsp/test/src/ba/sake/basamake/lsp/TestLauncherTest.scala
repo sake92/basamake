@@ -36,6 +36,9 @@ class TestLauncherTest extends FunSuite {
       |object ScalaCheckBad extends org.scalacheck.Properties("p") { property("good") = org.scalacheck.Prop.forAll((i: Int) => i == i); property("bad") = org.scalacheck.Prop.forAll((i: Int) => i != i) }
       |class JUnitGood { @org.junit.Test def good(): Unit = () }
       |class JUnitBad { @org.junit.Test def good(): Unit = (); @org.junit.Test def bad(): Unit = org.junit.Assert.assertEquals(1, 2) }
+      |class MunitMany extends munit.FunSuite { test("a (b), c") { println("ran-1") }; test("a (b), c d") { println("ran-2") }; test("$x.y") { println("ran-3") } }
+      |class ScalaTestMany extends org.scalatest.funsuite.AnyFunSuite { test("a (b), c") { println("ran-1") }; test("a (b), c d") { println("ran-2") }; test("$x.y") { println("ran-3") } }
+      |class JUnitMany { @org.junit.Test def a(): Unit = println("ran-1"); @org.junit.Test def ab(): Unit = println("ran-2"); @org.junit.Test def x$y(): Unit = println("ran-3") }
       |""".stripMargin
 
   private lazy val root = RepoRoot.path / "tmp" / s"test-launcher-${System.currentTimeMillis()}"
@@ -49,8 +52,8 @@ class TestLauncherTest extends FunSuite {
 
   override def afterAll(): Unit = BspProjectFixture.remove(root)
 
-  private def run(framework: String, suite: String, classpath: List[String] = classpath): os.CommandResult = {
-    val (launcher, arguments) = TestFrameworks.commandFor(List(BspTestSuite(suite, framework)), suite).get
+  private def run(framework: String, suite: String, classpath: List[String] = classpath, test: Option[String] = None): os.CommandResult = {
+    val (launcher, arguments) = TestFrameworks.commandFor(List(BspTestSuite(suite, framework)), suite, test).get
     val entries = classpath :+ TestFrameworks.launcherJar(root / "launcher").toString
     val javaExe = os.Path(System.getProperty("java.home")) / "bin" / "java"
     os.proc(javaExe, launcher, arguments).call(
@@ -67,6 +70,15 @@ class TestLauncherTest extends FunSuite {
       val bad = run(framework, s"demo.${name}Bad")
       assertEquals(bad.exitCode, 1, bad.out.text())
       assert(bad.out.text().contains("good") && bad.out.text().contains("bad"), bad.out.text())
+    }
+
+  for ((framework, name, first, third) <- List(("munit", "Munit", "a (b), c", "$x.y"), ("ScalaTest", "ScalaTest", "a (b), c", "$x.y"), ("JUnit", "JUnit", "a", "x$y")))
+    test(s"$name: a single test runs alone, whatever its name") {
+      for ((test, expected) <- List(first -> "ran-1", third -> "ran-3")) {
+        val res = run(framework, s"demo.${name}Many", test = Some(test))
+        assertEquals(res.exitCode, 0, res.out.text())
+        assertEquals("ran-\\d".r.findAllIn(res.out.text()).toList, List(expected), res.out.text())
+      }
     }
 
   test("works without the test-interface on the project's classpath") {

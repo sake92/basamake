@@ -428,6 +428,10 @@ class BspManager (
   def testSuitesFor(uri: String): List[RunnableClass] =
     router.route(uri).flatMap(id => Option(connections.get(id))).toList.flatMap(_.testSuitesFor(uri))
 
+  /** The ones of [[testSuitesFor]] whose tests can also run one by one. */
+  def singleTestSuitesFor(uri: String): List[RunnableClass] =
+    router.route(uri).flatMap(id => Option(connections.get(id))).toList.flatMap(_.singleTestSuitesFor(uri))
+
   def hasRunnables: Boolean = connections.values().asScala.exists(_.hasRunnables)
 
   /** See [[BspConnection.resolveRun]]; `uri` is the file declaring the main class. */
@@ -438,9 +442,9 @@ class BspManager (
     }
 
   /** See [[BspConnection.resolveTest]]; `uri` is the file declaring the suite. */
-  def resolveTest(uri: String, targetId: String, suite: String): Either[String, RunCommand] =
+  def resolveTest(uri: String, targetId: String, suite: String, test: Option[String]): Either[String, RunCommand] =
     router.route(uri).flatMap(id => Option(connections.get(id))) match {
-      case Some(conn) => conn.resolveTest(new BuildTargetIdentifier(targetId), suite)
+      case Some(conn) => conn.resolveTest(new BuildTargetIdentifier(targetId), suite, test)
       case None => Left(s"Cannot run $suite: no build server for this file.")
     }
 

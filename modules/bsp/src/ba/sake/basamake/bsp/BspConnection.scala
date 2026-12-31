@@ -284,10 +284,13 @@ class BspConnection (
     runnablesFor(uri)(tid => mainClassesByTarget.getOrDefault(tid, Nil))
 
   /** Same as [[mainClassesFor]], for the suites of test frameworks we can launch. */
-  def testSuitesFor(uri: String): List[RunnableClass] =
-    runnablesFor(uri) { tid =>
-      testSuitesByTarget.getOrDefault(tid, Nil).filter(TestFrameworks.isSupported).map(_.className).distinct
-    }
+  def testSuitesFor(uri: String): List[RunnableClass] = testSuitesFor(uri, TestFrameworks.isSupported)
+
+  /** The ones of [[testSuitesFor]] whose tests can also run one by one. */
+  def singleTestSuitesFor(uri: String): List[RunnableClass] = testSuitesFor(uri, TestFrameworks.canRunSingleTests)
+
+  private def testSuitesFor(uri: String, include: BspTestSuite => Boolean): List[RunnableClass] =
+    runnablesFor(uri)(tid => testSuitesByTarget.getOrDefault(tid, Nil).filter(include).map(_.className).distinct)
 
   private def runnablesFor(uri: String)(classNames: BuildTargetIdentifier => List[String]): List[RunnableClass] = {
     val live = sourceDirsByTarget
@@ -441,10 +444,11 @@ class BspConnection (
       _.buildTargetJvmRunEnvironment(new JvmRunEnvironmentParams(List(target).asJava)).thenApply(_.getItems)
     )(item => toRunCommand(item, mainClass))
 
-  /** Same as [[resolveRun]], for a test suite reported by [[testSuitesFor]]. It runs in
+  /** Same as [[resolveRun]], for a test suite reported by [[testSuitesFor]], or one of its
+    * tests if it is also in [[singleTestSuitesFor]]. It runs in
     * our own launcher: `buildTarget/test` has no usable output in most build tools. */
-  def resolveTest(target: BuildTargetIdentifier, suite: String): Either[String, RunCommand] =
-    TestFrameworks.commandFor(testSuitesByTarget.getOrDefault(target, Nil), suite) match {
+  def resolveTest(target: BuildTargetIdentifier, suite: String, test: Option[String] = None): Either[String, RunCommand] =
+    TestFrameworks.commandFor(testSuitesByTarget.getOrDefault(target, Nil), suite, test) match {
       case None => Left(s"Cannot run $suite: ${spec.content.name} does not report it as a test suite anymore.")
       case Some((launcher, arguments)) =>
         resolve(target, suite, what = "tests", _.getJvmTestEnvironmentProvider)(

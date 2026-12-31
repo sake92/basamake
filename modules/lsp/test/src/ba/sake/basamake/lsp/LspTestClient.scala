@@ -38,13 +38,14 @@ final class LspTestClient private (
     timings.foreach { case (n, ms) => println(f"  $n%-24s $ms%5d ms") }
   }
 
-  def initialize(runCommands: Boolean = false, testCommands: Boolean = false, implementationLenses: Boolean = false, parentLenses: Boolean = false): Unit = {
+  def initialize(runCommands: Boolean = false, testCommands: Boolean = false, singleTests: Boolean = false, implementationLenses: Boolean = false, parentLenses: Boolean = false): Unit = {
     val params = new InitializeParams()
     val codeLenses = runCommands || testCommands || implementationLenses || parentLenses
     if (codeLenses) {
       val options = new com.google.gson.JsonObject()
       options.addProperty("runCommands", runCommands)
       options.addProperty("testCommands", testCommands)
+      options.addProperty("singleTests", singleTests)
       options.addProperty("implementationLenses", implementationLenses)
       options.addProperty("parentLenses", parentLenses)
       params.setInitializationOptions(options)
@@ -183,6 +184,7 @@ final class LspTestClient private (
     val arg = new com.google.gson.JsonObject()
     arg.add("uri", lensArg.get("uri"))
     arg.add(classField, lensArg.get(classField))
+    if (lensArg.has("test")) arg.add("test", lensArg.get("test"))
     arg.add("target", lensArg.getAsJsonArray("targets").get(0).getAsJsonObject.get("id"))
     try {
       // lsp4j decodes an untyped result into maps and lists

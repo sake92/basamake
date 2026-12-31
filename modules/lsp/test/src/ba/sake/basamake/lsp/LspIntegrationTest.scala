@@ -410,7 +410,7 @@ class LspIntegrationTest extends FunSuite {
     }
   }
 
-  test("test lens: compile → lens on each suite → resolved command really runs the tests, also failing ones") {
+  test("test lens: compile → lens on each suite and test → resolved command really runs them, also failing ones") {
     val root = BspProjectFixture.prepare("simple", "lsp-e2e-test")
     os.write(root / "deps.scala", "//> using test.dep org.scalameta::munit::1.0.4\n//> using test.dep org.scalatest::scalatest::3.2.19\n")
     os.write(root / "MunitSuite.test.scala",
@@ -418,6 +418,7 @@ class LspIntegrationTest extends FunSuite {
          |
          |class MunitSuite extends munit.FunSuite {
          |  test("good") { println("munit ran") }
+         |  test("good (2)") { println("second ran") }
          |}
          |""".stripMargin)
     os.write(root / "ScalaTestSuite.test.scala",
@@ -428,8 +429,9 @@ class LspIntegrationTest extends FunSuite {
          |}
          |""".stripMargin)
     val client = LspTestClient.start(root)
-    def run(relPath: String): os.CommandResult = {
-      val command = client.resolveTest(client.codeLenses(relPath).head).fold(fail(_), identity)
+    /** @param lens 0 for the suite, then its tests */
+    def run(relPath: String, lens: Int = 0): os.CommandResult = {
+      val command = client.resolveTest(client.codeLenses(relPath)(lens)).fold(fail(_), identity)
       def strings(name: String) = command.getAsJsonArray(name).asScala.map(_.getAsString).toList
       os.proc(command.get("java").getAsString, strings("jvmOptions"), command.get("mainClass").getAsString, strings("arguments"))
         .call(
@@ -439,10 +441,10 @@ class LspIntegrationTest extends FunSuite {
         )
     }
     try {
-      client.initialize(testCommands = true)
+      client.initialize(testCommands = true, singleTests = true)
       client.open("MunitSuite.test.scala")
       val lenses = client.awaitUntil(ColdStartTimeoutSec, pollMs = 200)(client.codeLenses("MunitSuite.test.scala"))(_.nonEmpty)
-      assertEquals(lenses.map(l => (l.getCommand.getCommand, l.getCommand.getTitle, l.getRange.getStart.getLine)), List(("basamake.test", "▶ Test", 2)))
+      assertEquals(lenses.map(l => (l.getCommand.getCommand, l.getCommand.getTitle, l.getRange.getStart.getLine)), List(2, 3, 4).map(("basamake.test", "▶ Test", _)))
       assertEquals(client.codeLenses("Main.scala"), Nil, "no Run lens without runCommands")
 
       val passed = run("MunitSuite.test.scala")
@@ -451,6 +453,9 @@ class LspIntegrationTest extends FunSuite {
       val failed = run("ScalaTestSuite.test.scala")
       assertEquals(failed.exitCode, 1)
       assert(failed.out.text().contains("bad one *** FAILED ***"), failed.out.text())
+      val single = run("MunitSuite.test.scala", lens = 2)
+      assertEquals(single.exitCode, 0)
+      assert(single.out.text().contains("second ran") && !single.out.text().contains("munit ran"), single.out.text())
     } finally {
       client.close()
       BspProjectFixture.remove(root)

@@ -301,6 +301,9 @@ class BspRunTest extends FunSuite {
       val scalaTest = conn.resolveTest(jvm, "a.ScalaTestSuite").fold(fail(_), identity)
       assertEquals((scalaTest.mainClass, scalaTest.arguments), (launcher, List("org.scalatest.tools.Framework", "a.ScalaTestSuite", "-oD")))
       assertEquals(scalaTest.classpath.last, launcherJar, "written once")
+      assertEquals(conn.singleTestSuitesFor(uri).map(_.className), List("a.MunitSuite", "a.ScalaTestSuite"), "not ZIO Test")
+      assertEquals(conn.resolveTest(jvm, "a.MunitSuite", Some("x y")).map(_.arguments), Right(List("munit.Framework", "a.MunitSuite", "a.MunitSuite.x y")))
+      assert(conn.resolveTest(jvm, "a.ZioSuite", Some("x")).isLeft, "never the whole suite instead")
 
       assertEquals(conn.resolveTest(jvm, "a.Gone"), Left("Cannot run a.Gone: fake does not report it as a test suite anymore."))
       server.compileStatus = StatusCode.ERROR

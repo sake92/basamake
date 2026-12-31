@@ -11,6 +11,10 @@ compile, and run the whole suite in a terminal.
 These test frameworks are supported: munit, ScalaTest, utest, ZIO Test, weaver, specs2,
 ScalaCheck and JUnit 4 (with `junit-interface`).
 
+For munit, JUnit and ScalaTest suites with `test("...")`, every test has its own **▶ Test**
+button too. It is missing for tests whose name is computed, such as `test(s"case $i")`, and for
+tests inherited from another class.
+
 If the same file belongs to several JVM build targets, Basamake asks which one to use.
 
 ## When the button does not show up
@@ -28,10 +32,10 @@ The classpath, JVM options, environment variables, working directory and JDK all
 build tool. It must support the BSP `buildTarget/scalaTestClasses` and
 `buildTarget/jvmTestEnvironment` requests; deder, sbt, Mill and Scala CLI do.
 
-Only the suite itself runs. Settings that exist only inside the build tool, such as
+Only the suite or test itself runs. Settings that exist only inside the build tool, such as
 `Test / testOptions` in sbt, are not applied.
 
 Scala CLI does not report JVM options, so `//> using javaOpt` and `test.javaOpt` have no
 effect here.
 
-The tests must run on Java 11 or newer. Running a single test and debugging are not supported yet.
+The tests must run on Java 11 or newer. Debugging is not supported yet.
