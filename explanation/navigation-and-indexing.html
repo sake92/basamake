@@ -47,6 +47,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
          <ul>
           <li><a href="#workspace-index">Workspace index</a></li>
           <li><a href="#implementations">Implementations</a></li>
+          <li><a href="#outline-and-symbol-search">Outline and symbol search</a></li>
           <li><a href="#dependency-and-jdk-sources">Dependency and JDK sources</a></li>
           <li><a href="#hover-and-completion">Hover and completion</a>
            <ul>
@@ -75,6 +76,9 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
    <p><strong>Go to implementations</strong> works on traits, classes and their members, in Scala and Java. In VS Code, a lens such as <strong>3 implementations</strong> is shown above each of them that is extended or overridden somewhere in the workspace. Click it to see the list, or to jump straight there if there is only one.</p>
    <p>In the other direction, a lens such as <strong>↑ Shape.area</strong> is shown above members that override something. Click it to go to the overridden member, also when it is in a dependency or the JDK. If that library is still being indexed, Basamake asks you to try again shortly. Overrides of <code>toString</code>, <code>equals</code> and other members that every class has don't get this lens.</p>
    <p>Both need SemanticDB, so they appear after the first successful compile and are updated by each following one. Anonymous classes (<code>new Shape { ... }</code>) are not included.</p>
+   <h2 id="outline-and-symbol-search">Outline and symbol search<a href="#outline-and-symbol-search" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
+   <p>The <strong>outline</strong> lists the classes, methods and other members of a Scala, Java or <code>.sbt</code> file. VS Code shows it in the Outline panel, in the breadcrumbs above the editor, and with <code>Ctrl+Shift+O</code> (<code>Cmd+Shift+O</code> on macOS). It follows unsaved edits; while the code has a syntax error, the last good outline stays.</p>
+   <p><strong>Symbol search</strong>, <code>Ctrl+T</code> (<code>Cmd+T</code>) in VS Code, finds classes and members anywhere in the workspace by a part of their name, or by some of its letters: <code>wsidx</code> finds <code>WorkspaceIndex</code>. Dependencies and the JDK are not searched. Both work without compiling.</p>
    <h2 id="dependency-and-jdk-sources">Dependency and JDK sources<a href="#dependency-and-jdk-sources" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p>Definitions inside dependency jars and the JDK resolve too. Sources are downloaded once, then <strong>cached on disk</strong> in an LMDB database (<code>~/.cache/basamake/deps</code>, XDG-compliant). Indexing happens lazily in the background with priorities: the JDK first, then <code>scala-library</code>/<code>scala3-library</code>, then everything else — so the sources you need most are ready first.</p>
    <p>The cache survives restarts: the second time you open the same project, navigation into dependencies is instant, with no re-indexing.</p>
@@ -89,8 +93,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
    <p>Hover and completion need a working BSP target and a presentation-compiler artifact for its exact Scala version. Scala 2 uses the version-matched <code>mtags</code> compiler; Scala 3 uses the presentation compiler published with that Scala version. They can be unavailable for an old, unpublished, or otherwise unsupported compiler version, or while its artifact cannot be downloaded. In those cases Basamake returns no compiler result rather than substituting a newer compiler, which could typecheck the target incorrectly.</p>
    <h2 id="not-supported-yet">Not supported (yet)<a href="#not-supported-yet" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <ul>
-    <li>rename, formatting, workspace symbols</li>
-    <li><code>documentSymbol</code> (outline) is registered but returns nothing in v1</li>
+    <li>rename, formatting</li>
    </ul>
   </main>
   <footer class="pico container">Basamake Documentation | Basamake LSP Documentation</footer>
