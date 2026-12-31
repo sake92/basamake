@@ -75,6 +75,7 @@ for (const link of document.querySelectorAll('body > header > nav > div > a')) {
   <span class="hljs-attr">"offerInstallBlacklist"</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-punctuation">]</span>
 <span class="hljs-punctuation">}</span>
 </code></pre>
+   <p>All fields are optional, except for <code>bspFile</code> in <code>bspOverrides</code>. If Basamake cannot read the file, it shows you why and uses the default settings until you fix it.</p>
    <h2 id="bspoverrides"><code>bspOverrides</code><a href="#bspoverrides" class="flatmark-anchor" aria-label="Anchor"> 🔗</a></h2>
    <p><code>bspOverrides</code> contains per-connection settings. Each entry is matched by its <code>.bsp/*.json</code> path relative to the workspace root.</p>
    <table>
